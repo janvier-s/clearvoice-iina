@@ -1,0 +1,30 @@
+{
+  "name": "ClearVoice",
+  "identifier": "io.clearvoice.iina",
+  "version": "1.0.0",
+  "ghVersion": 1,
+  "ghRepo": "janvier-s/clearvoice-iina",
+  "description": "Analyzes spoken-word audio locally and applies a tailored voice-clarity chain (EQ, denoise, dynamics, de-essing, loudness) using IINA's built-in FFmpeg filters.",
+  "author": {
+    "name": "janvier-s",
+    "url": "https://github.com/janvier-s"
+  },
+  "entry": "src/main.js",
+  "sidebarTab": {
+    "name": "ClearVoice"
+  },
+  "preferencesPage": "ui/preferences.html",
+  "helpPage": "https://github.com/janvier-s/clearvoice-iina#readme",
+  "preferenceDefaults": {
+    "ffmpegPath": "",
+    "defaultProfile": "broadcast",
+    "sampleDurationSec": 12,
+    "autoApplySaved": true,
+    "autoApplyScope": "folder",
+    "showOsd": true
+  },
+  "permissions": [
+    "file-system",
+    "show-osd"
+  ]
+}

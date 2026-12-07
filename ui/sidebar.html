@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ClearVoice</title>
+  <link rel="stylesheet" href="sidebar.css" />
+</head>
+<body>
+  <main class="panel">
+    <header class="header">
+      <div class="title-group">
+        <h1>ClearVoice</h1>
+        <span id="status-badge" class="badge">Idle</span>
+      </div>
+      <div class="header-actions">
+      <button id="ab-btn" class="ab-btn" type="button" disabled
+              title="Hold to hear the original audio (Ctrl+Shift+B toggles)">A/B</button>
+      <label class="switch" title="Enable or bypass ClearVoice">
+        <input id="master-toggle" type="checkbox" disabled />
+        <span class="switch-track"></span>
+      </label>
+      </div>
+    </header>
+
+    <section class="section">
+      <button id="analyze-btn" class="primary-btn" type="button">
+        <span id="analyze-label">Analyze &amp; Apply</span>
+      </button>
+      <p id="hint-text" class="hint">
+        Samples speech at the current position and applies a custom voice chain.
+      </p>
+      <div id="error-box" class="error-box" hidden></div>
+    </section>
+
+    <section id="result-section" class="section card" hidden>
+      <div class="result-top">
+        <div>
+          <div id="headline-value" class="headline">—</div>
+        </div>
+        <div id="lufs-pill" class="pill">—</div>
+      </div>
+      <div id="findings" class="findings" hidden></div>
+      <div class="curve-wrap">
+        <svg id="eq-svg" viewBox="0 0 240 68" preserveAspectRatio="none" aria-label="EQ response curve">
+          <line x1="0" y1="34" x2="240" y2="34" class="curve-zero" />
+          <path id="curve-before" class="curve-before" d="" />
+          <path id="curve-after" class="curve-after" d="" />
+        </svg>
+        <div class="curve-axis">
+          <span>50 Hz</span>
+          <span>500</span>
+          <span>2 kHz</span>
+          <span>16 k</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="section-label">Target</div>
+      <div class="segmented" role="radiogroup" aria-label="Voice target">
+        <button type="button" class="seg-btn active" data-profile="broadcast">Broadcast</button>
+        <button type="button" class="seg-btn" data-profile="warm">Warm</button>
+        <button type="button" class="seg-btn" data-profile="crisp">Crisp</button>
+      </div>
+    </section>
+
+    <section id="controls-section" class="section">
+      <div class="section-label">Tuning</div>
+      <div class="knobs-grid">
+        <div class="knob-item">
+          <div id="knob-eq" class="knob" role="slider" tabindex="0"
+               aria-label="EQ Strength" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100"
+               data-knob="eqAmount" data-min="0" data-max="100" data-step="5" data-default="100" data-bipolar="false"
+               title="Drag up/down, scroll, or double-click to reset">
+            <svg viewBox="0 0 56 56" class="knob-svg" aria-hidden="true">
+              <path class="knob-track" d="" />
+              <path class="knob-fill" d="" />
+              <circle class="knob-cap" cx="28" cy="28" r="16" />
+              <line class="knob-needle" x1="28" y1="28" x2="28" y2="15" />
+            </svg>
+          </div>
+          <div class="knob-label">EQ Strength</div>
+          <div id="val-eq" class="knob-val mono">100%</div>
+        </div>
+
+        <div class="knob-item">
+          <div id="knob-dyn" class="knob" role="slider" tabindex="0"
+               aria-label="Dynamics Strength" aria-valuemin="0" aria-valuemax="100" aria-valuenow="95"
+               data-knob="dynamicsAmount" data-min="0" data-max="100" data-step="5" data-default="95" data-bipolar="false"
+               title="Drag up/down, scroll, or double-click to reset">
+            <svg viewBox="0 0 56 56" class="knob-svg" aria-hidden="true">
+              <path class="knob-track" d="" />
+              <path class="knob-fill" d="" />
+              <circle class="knob-cap" cx="28" cy="28" r="16" />
+              <line class="knob-needle" x1="28" y1="28" x2="28" y2="15" />
+            </svg>
+          </div>
+          <div class="knob-label">Dynamics Strength</div>
+          <div id="val-dyn" class="knob-val mono">95%</div>
+        </div>
+
+        <div class="knob-item">
+          <div id="knob-tone" class="knob" role="slider" tabindex="0"
+               aria-label="Tone" aria-valuemin="-6" aria-valuemax="6" aria-valuenow="0"
+               data-knob="toneDb" data-min="-6" data-max="6" data-step="0.5" data-default="0" data-bipolar="true"
+               title="Drag up/down, scroll, or double-click to reset">
+            <svg viewBox="0 0 56 56" class="knob-svg" aria-hidden="true">
+              <path class="knob-track" d="" />
+              <path class="knob-fill" d="" />
+              <circle class="knob-cap" cx="28" cy="28" r="16" />
+              <line class="knob-needle" x1="28" y1="28" x2="28" y2="15" />
+            </svg>
+          </div>
+          <div class="knob-label">Tone</div>
+          <div id="val-tone" class="knob-val mono">Neutral</div>
+        </div>
+
+        <div class="knob-item">
+          <div id="knob-mix" class="knob" role="slider" tabindex="0"
+               aria-label="Dry / Wet" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100"
+               data-knob="dryWet" data-min="0" data-max="100" data-step="1" data-wheel-step="5" data-default="85" data-bipolar="false"
+               title="Drag up/down, scroll, or double-click to reset">
+            <svg viewBox="0 0 56 56" class="knob-svg" aria-hidden="true">
+              <path class="knob-track" d="" />
+              <path class="knob-fill" d="" />
+              <circle class="knob-cap" cx="28" cy="28" r="16" />
+              <line class="knob-needle" x1="28" y1="28" x2="28" y2="15" />
+            </svg>
+          </div>
+          <div class="knob-label">Dry / Wet</div>
+          <div id="val-mix" class="knob-val mono">85%</div>
+        </div>
+
+        <div class="knob-item">
+          <div id="knob-trim" class="knob" role="slider" tabindex="0"
+               aria-label="Output Trim" aria-valuemin="-6" aria-valuemax="6" aria-valuenow="0"
+               data-knob="outputTrimDb" data-min="-6" data-max="6" data-step="0.5" data-default="0" data-bipolar="true"
+               title="Drag up/down, scroll, or double-click to reset">
+            <svg viewBox="0 0 56 56" class="knob-svg" aria-hidden="true">
+              <path class="knob-track" d="" />
+              <path class="knob-fill" d="" />
+              <circle class="knob-cap" cx="28" cy="28" r="16" />
+              <line class="knob-needle" x1="28" y1="28" x2="28" y2="15" />
+            </svg>
+          </div>
+          <div class="knob-label">Output Trim</div>
+          <div id="val-trim" class="knob-val mono">0 dB</div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="section-head">
+        <div class="section-label">Stages</div>
+        <div class="legend" aria-hidden="true">
+          <span><i class="chip-led led-on"></i>On</span>
+          <span><i class="chip-led"></i>Off</span>
+          <span><i class="chip-led led-na"></i>Not needed</span>
+        </div>
+      </div>
+      <div class="stages-grid">
+        <button type="button" class="stage-chip" data-stage="denoise" aria-pressed="false">
+          <span class="chip-led" aria-hidden="true"></span><span class="chip-label">Denoise</span>
+        </button>
+        <button type="button" class="stage-chip" data-stage="gate" aria-pressed="false">
+          <span class="chip-led" aria-hidden="true"></span><span class="chip-label">Gate</span>
+        </button>
+        <button type="button" class="stage-chip" data-stage="compressor" aria-pressed="false">
+          <span class="chip-led" aria-hidden="true"></span><span class="chip-label">Comp</span>
+        </button>
+        <button type="button" class="stage-chip" data-stage="dynamicEq" aria-pressed="false">
+          <span class="chip-led" aria-hidden="true"></span><span class="chip-label">Dyn EQ</span>
+        </button>
+        <button type="button" class="stage-chip" data-stage="deesser" aria-pressed="false">
+          <span class="chip-led" aria-hidden="true"></span><span class="chip-label">De-ess</span>
+        </button>
+        <button type="button" class="stage-chip" data-stage="exciter" aria-pressed="false">
+          <span class="chip-led" aria-hidden="true"></span><span class="chip-label">Exciter</span>
+        </button>
+      </div>
+      <div id="denoise-row" class="denoise-row" hidden>
+        <span class="denoise-label">Denoise</span>
+        <div class="segmented segmented-sm" role="radiogroup" aria-label="Denoise strength">
+          <button type="button" class="seg-btn" data-denoise="0.5">Light</button>
+          <button type="button" class="seg-btn" data-denoise="1">Medium</button>
+          <button type="button" class="seg-btn" data-denoise="1.6">Strong</button>
+        </div>
+      </div>
+      <label class="toggle-row" title="Level the output to a steady -14 LUFS">
+        <span class="toggle-text">
+          <span class="toggle-title">Loudness leveling</span>
+          <span class="toggle-sub">Keeps volume steady at -14 LUFS</span>
+        </span>
+        <span class="switch">
+          <input id="loudness-toggle" type="checkbox" />
+          <span class="switch-track"></span>
+        </span>
+      </label>
+    </section>
+
+    <footer class="footer">
+      <button id="reset-btn" class="link-btn" type="button">Reset tuning</button>
+      <button id="forget-btn" class="link-btn danger" type="button" hidden>Clear profile</button>
+    </footer>
+  </main>
+
+  <script src="sidebar.js"></script>
+</body>
+</html>

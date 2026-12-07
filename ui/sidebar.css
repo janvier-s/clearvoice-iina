@@ -1,0 +1,647 @@
+:root {
+  color-scheme: light dark;
+  --text: rgba(0, 0, 0, 0.88);
+  --text-secondary: rgba(0, 0, 0, 0.52);
+  --text-tertiary: rgba(0, 0, 0, 0.3);
+  --surface: rgba(0, 0, 0, 0.05);
+  --surface-hover: rgba(0, 0, 0, 0.08);
+  --border: rgba(0, 0, 0, 0.1);
+  --accent: #007aff;
+  --accent-hover: #0066d6;
+  --accent-soft: rgba(0, 122, 255, 0.14);
+  --danger: #ff3b30;
+  --error-bg: rgba(255, 59, 48, 0.1);
+  --switch-off: rgba(0, 0, 0, 0.18);
+  --seg-active: #ffffff;
+  --seg-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
+  --curve-before: rgba(0, 0, 0, 0.28);
+  --knob-cap: #ffffff;
+  --knob-cap-stroke: rgba(0, 0, 0, 0.14);
+  --knob-track: rgba(0, 0, 0, 0.12);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --text: rgba(255, 255, 255, 0.9);
+    --text-secondary: rgba(255, 255, 255, 0.52);
+    --text-tertiary: rgba(255, 255, 255, 0.3);
+    --surface: rgba(255, 255, 255, 0.07);
+    --surface-hover: rgba(255, 255, 255, 0.12);
+    --border: rgba(255, 255, 255, 0.11);
+    --accent: #0a84ff;
+    --accent-hover: #2994ff;
+    --accent-soft: rgba(10, 132, 255, 0.22);
+    --danger: #ff453a;
+    --error-bg: rgba(255, 69, 58, 0.14);
+    --switch-off: rgba(255, 255, 255, 0.2);
+    --seg-active: rgba(255, 255, 255, 0.18);
+    --seg-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+    --curve-before: rgba(255, 255, 255, 0.28);
+    --knob-cap: rgba(255, 255, 255, 0.1);
+    --knob-cap-stroke: rgba(255, 255, 255, 0.16);
+    --knob-track: rgba(255, 255, 255, 0.14);
+  }
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.panel {
+  padding: 14px 14px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.title-group {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.header h1 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.badge {
+  font-size: 10px;
+  font-weight: 500;
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: var(--surface);
+  color: var(--text-secondary);
+}
+
+.badge.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* Native-style macOS toggle switch */
+.switch {
+  position: relative;
+  display: inline-block;
+  width: 30px;
+  height: 17px;
+  cursor: pointer;
+}
+
+.switch input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.switch-track {
+  position: absolute;
+  inset: 0;
+  border-radius: 99px;
+  background: var(--switch-off);
+  transition: background 0.15s ease;
+}
+
+.switch-track::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  transition: transform 0.15s ease;
+}
+
+.switch input:checked + .switch-track {
+  background: var(--accent);
+}
+
+.switch input:checked + .switch-track::after {
+  transform: translateX(13px);
+}
+
+.switch input:disabled + .switch-track {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.section-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  letter-spacing: 0.01em;
+}
+
+.primary-btn {
+  width: 100%;
+  padding: 7px 12px;
+  border: none;
+  border-radius: 6px;
+  background: var(--accent);
+  color: #ffffff;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.12s ease, opacity 0.12s ease;
+}
+
+.primary-btn:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.primary-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.hint {
+  margin: 0;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.error-box {
+  padding: 7px 9px;
+  border-radius: 6px;
+  background: var(--error-bg);
+  color: var(--danger);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.card {
+  padding: 10px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.result-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.headline {
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.meta {
+  font-size: 11px;
+  color: var(--text-secondary);
+  margin-top: 1px;
+}
+
+.pill {
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.curve-wrap {
+  margin-top: 4px;
+}
+
+#eq-svg {
+  width: 100%;
+  height: 54px;
+  display: block;
+}
+
+.curve-zero {
+  stroke: var(--border);
+  stroke-width: 1;
+  stroke-dasharray: 2 2;
+}
+
+.curve-before {
+  fill: none;
+  stroke: var(--curve-before);
+  stroke-width: 1.25;
+}
+
+.curve-after {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.75;
+}
+
+.curve-axis {
+  display: flex;
+  justify-content: space-between;
+  font-size: 9px;
+  color: var(--text-secondary);
+  margin-top: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Native-style segmented control */
+.segmented {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.seg-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  padding: 4px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.seg-btn.active {
+  background: var(--seg-active);
+  color: var(--text);
+  box-shadow: var(--seg-shadow);
+}
+
+/* Rotary knobs */
+.knobs-grid {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px 6px;
+  padding: 2px 0;
+}
+
+.knob-item {
+  flex: 0 0 calc(33.333% - 6px);
+  min-width: 72px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 2px;
+}
+
+.knob {
+  width: 50px;
+  height: 50px;
+  cursor: ns-resize;
+  outline: none;
+  border-radius: 50%;
+  touch-action: none;
+}
+
+.knob:focus-visible {
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.knob-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  overflow: visible;
+}
+
+.knob-track {
+  fill: none;
+  stroke: var(--knob-track);
+  stroke-width: 3.2;
+  stroke-linecap: round;
+}
+
+.knob-fill {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 3.2;
+  stroke-linecap: round;
+}
+
+.knob-cap {
+  fill: var(--knob-cap);
+  stroke: var(--knob-cap-stroke);
+  stroke-width: 1;
+  transition: fill 0.12s ease, stroke 0.12s ease;
+}
+
+.knob:hover .knob-cap,
+.knob.dragging .knob-cap {
+  stroke: var(--accent);
+}
+
+.knob-needle {
+  stroke: var(--text);
+  stroke-width: 2;
+  stroke-linecap: round;
+  transform-origin: 28px 28px;
+}
+
+.knob-label {
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  line-height: 1.2;
+}
+
+.knob-val {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text);
+  line-height: 1.2;
+}
+
+.mono {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Stage toggle chips */
+.stages-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+}
+
+/* Stage chips have three states:
+   on        filled accent, solid lit LED
+   off       neutral surface, hollow LED (accent ring when ClearVoice suggests it)
+   not needed (.na, disabled) dashed outline, no fill, dash instead of LED */
+.stage-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 5px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease, opacity 0.12s ease;
+}
+
+.chip-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stage-chip:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.stage-chip:focus-visible,
+.toggle-row:focus-within .switch-track {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.stage-chip.on {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.stage-chip.on:hover {
+  background: var(--accent-soft);
+  filter: brightness(1.08);
+}
+
+.stage-chip.na,
+.stage-chip:disabled {
+  background: transparent;
+  border-style: dashed;
+  color: var(--text-tertiary);
+  cursor: not-allowed;
+}
+
+.chip-led {
+  position: relative;
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  box-sizing: border-box;
+  border: 1.5px solid var(--text-tertiary);
+  background: transparent;
+  transition: background 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.stage-chip.on .chip-led,
+.chip-led.led-on {
+  border-color: var(--accent);
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.stage-chip.suggested .chip-led {
+  border-color: var(--accent);
+}
+
+.stage-chip.na .chip-led,
+.stage-chip:disabled .chip-led,
+.chip-led.led-na {
+  border: none;
+  border-radius: 1px;
+  height: 1.5px;
+  background: var(--text-tertiary);
+}
+
+.section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.legend {
+  display: flex;
+  gap: 8px;
+  font-size: 9.5px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+/* Loudness leveling: a listening preference, not an analysis stage */
+.toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 2px;
+  padding: 7px 8px;
+  border-radius: 7px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  cursor: pointer;
+}
+
+.toggle-row:hover {
+  background: var(--surface-hover);
+}
+
+.toggle-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.toggle-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.toggle-sub {
+  font-size: 10px;
+  color: var(--text-secondary);
+}
+
+.footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+
+.link-btn {
+  border: none;
+  background: transparent;
+  padding: 2px 0;
+  font-family: inherit;
+  font-size: 11px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.link-btn:hover {
+  color: var(--text);
+}
+
+.link-btn.danger:hover {
+  color: var(--danger);
+}
+
+/* --- A/B compare --- */
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ab-btn {
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  user-select: none;
+  touch-action: none;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+.ab-btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+.ab-btn.on {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.ab-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* --- Analysis findings --- */
+.findings {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--text);
+  margin: 6px 0 2px;
+}
+
+/* --- Denoise strength --- */
+.denoise-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+.denoise-label {
+  font-size: 11px;
+  color: var(--text-secondary);
+  flex: none;
+}
+.segmented-sm {
+  flex: 1;
+}
+.segmented-sm .seg-btn {
+  padding-top: 2px;
+  padding-bottom: 2px;
+  font-size: 10.5px;
+}
+
+/* --- Knob default mark --- */
+.knob-default-tick {
+  stroke: var(--text-secondary);
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  opacity: 0.7;
+}

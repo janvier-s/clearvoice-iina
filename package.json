@@ -1,0 +1,16 @@
+{
+  "name": "clearvoice-iina",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ClearVoice: local speech analysis and automatic voice processing for IINA",
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "link": "/Applications/IINA.app/Contents/MacOS/iina-plugin link .",
+    "unlink": "/Applications/IINA.app/Contents/MacOS/iina-plugin unlink .",
+    "pack": "/Applications/IINA.app/Contents/MacOS/iina-plugin pack ."
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/janvier-s/clearvoice-iina.git"
+  }
+}

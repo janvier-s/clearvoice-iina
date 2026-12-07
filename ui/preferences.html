@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <style>
+    body {
+      padding: 16px;
+      margin: 0;
+      font-size: 13px;
+      font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+    }
+    .pref-section {
+      margin-bottom: 14px;
+    }
+    .pref-help {
+      margin-top: 3px;
+    }
+    label.field-label {
+      display: block;
+      font-weight: 500;
+      margin-bottom: 4px;
+    }
+    input[type="text"], select {
+      min-width: 220px;
+    }
+  </style>
+</head>
+<body>
+  <div class="pref-section">
+    <label class="field-label" for="defaultProfile">Default Voice Target</label>
+    <select id="defaultProfile" data-pref-key="defaultProfile">
+      <option value="broadcast">Broadcast (balanced studio)</option>
+      <option value="warm">Warm (softer highs, fuller lows)</option>
+      <option value="crisp">Crisp (extra clarity &amp; presence)</option>
+    </select>
+  </div>
+
+  <div class="pref-section">
+    <label class="field-label" for="sampleDurationSec">Analysis Sample Length</label>
+    <select id="sampleDurationSec" data-type="int" data-pref-key="sampleDurationSec">
+      <option value="8">8 seconds (faster)</option>
+      <option value="12">12 seconds (recommended)</option>
+      <option value="16">16 seconds (highest confidence)</option>
+    </select>
+    <p class="small secondary pref-help">
+      ClearVoice decodes this window around the current timestamp faster than real time using ffmpeg.
+    </p>
+  </div>
+
+  <div class="pref-section">
+    <label>
+      <input type="checkbox" data-type="bool" data-pref-key="autoApplySaved" />
+      Automatically apply saved profiles when opening media
+    </label>
+  </div>
+
+  <div class="pref-section">
+    <label class="field-label" for="autoApplyScope">Profile Memory Scope</label>
+    <select id="autoApplyScope" data-pref-key="autoApplyScope">
+      <option value="folder">Per folder (great for podcast or course folders)</option>
+      <option value="file">Per file only</option>
+    </select>
+  </div>
+
+  <div class="pref-section">
+    <label>
+      <input type="checkbox" data-type="bool" data-pref-key="showOsd" />
+      Show IINA OSD notifications
+    </label>
+  </div>
+
+  <div class="pref-section">
+    <label class="field-label" for="ffmpegPath">Custom ffmpeg Path (optional)</label>
+    <input type="text" id="ffmpegPath" data-pref-key="ffmpegPath" placeholder="Auto-detect (/opt/homebrew/bin/ffmpeg)" />
+    <p class="small secondary pref-help">
+      Leave blank to auto-detect ffmpeg from PATH or Homebrew.
+    </p>
+  </div>
+</body>
+</html>
