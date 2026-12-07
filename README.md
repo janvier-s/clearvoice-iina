@@ -7,7 +7,7 @@ ClearVoice listens to a short sample of the current video, works out what the vo
 It works best on spoken-word content: lectures, podcasts, interviews, documentaries and video essays.
 
 <p align="center">
-  <img src="docs/sidebar.png" alt="ClearVoice sidebar in IINA" width="300">
+  <img src="docs/sidebar.png" alt="ClearVoice sidebar in IINA" width="320">
 </p>
 
 ## Features
@@ -110,3 +110,7 @@ Restart IINA after linking, then enable ClearVoice in **Settings > Plugins**.
 ## Feedback
 
 Found a bug or have an idea? [Open an issue](https://github.com/janvier-s/clearvoice-iina/issues).
+
+## License
+
+[MIT](LICENSE)

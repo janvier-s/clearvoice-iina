@@ -1,6 +1,6 @@
 {
   "name": "ClearVoice",
-  "identifier": "io.clearvoice.iina",
+  "identifier": "io.github.janvier-s.clearvoice",
   "version": "1.0.0",
   "ghVersion": 1,
   "ghRepo": "janvier-s/clearvoice-iina",
