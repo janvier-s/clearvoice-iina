@@ -61,12 +61,16 @@ function runMeter(dir, samples) {
   const input = path.join(dir, "in.f32");
   const meterFile = path.join(dir, "meter.txt");
   fs.writeFileSync(input, Buffer.from(samples.buffer, samples.byteOffset, samples.byteLength));
-  execFileSync("ffmpeg", [
-    "-hide_banner", "-v", "error", "-y",
-    "-f", "f32le", "-ar", String(RATE), "-ac", "2", "-i", input,
-    "-filter_complex", `[0]${buildMeterGraph(meterFile)}`,
-    "-map", "[cvout]", "-f", "null", "-",
-  ]);
+  try {
+    execFileSync("ffmpeg", [
+      "-hide_banner", "-v", "error", "-y",
+      "-f", "f32le", "-ar", String(RATE), "-ac", "2", "-i", input,
+      "-filter_complex", `[0]${buildMeterGraph(meterFile)}`,
+      "-map", "[cvout]", "-f", "null", "-",
+    ], { stdio: ["ignore", "ignore", "pipe"] });
+  } catch (err) {
+    throw new Error(`ffmpeg rejected the meter graph: ${String(err.stderr || err.message).trim()}`);
+  }
   return fs.readFileSync(meterFile, "utf8");
 }
 
