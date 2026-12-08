@@ -1,6 +1,6 @@
 {
   "name": "clearvoice-iina",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "private": true,
   "description": "ClearVoice: local speech analysis and automatic voice processing for IINA",
   "scripts": {
