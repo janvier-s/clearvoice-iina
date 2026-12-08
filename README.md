@@ -22,20 +22,37 @@ It works best on spoken-word content: lectures, podcasts, interviews, documentar
 ## Requirements
 
 - IINA with plugin support (version 1.4 or later)
-- Optional: `ffmpeg` (for example `brew install ffmpeg`) for instant analysis. Without it, ClearVoice listens to about 12 seconds of playback instead, using the FFmpeg filters built into IINA. If ffmpeg lives somewhere unusual, set its path in **Settings > Plugins > ClearVoice**.
+- Optional: `ffmpeg`, for instant analysis (see [Instant analysis with ffmpeg](#instant-analysis-with-ffmpeg)). ClearVoice works fine without it.
 
 ## Install
 
-In IINA, open **Settings > Plugins**, choose to install a plugin from GitHub, and enter:
+ClearVoice is listed in IINA's plugin store:
 
-```
-janvier-s/clearvoice-iina
-```
+1. In IINA, open **Settings > Plugins** and click **Get Plugins…**
+2. Find **ClearVoice** in the list and install it.
 
-IINA checks this repository for updates automatically.
+IINA checks for updates automatically.
 
-You can also download the `.iinaplgz` file from the [latest release](https://github.com/janvier-s/clearvoice-iina/releases/latest) and open it with IINA.
+If you'd rather not use the store, you can enter `janvier-s/clearvoice-iina` as the GitHub repository in the same window, or download the `.iinaplgz` file from the [latest release](https://github.com/janvier-s/clearvoice-iina/releases/latest) and open it with IINA (**Install Local Package…**).
 
+### Instant analysis with ffmpeg
+
+Without ffmpeg, ClearVoice measures the audio while the video plays, so you get the result after about 12 seconds of playback. With ffmpeg installed, it reads a sample straight from the file and usually finishes in a fraction of a second for local files, even when the video is paused. The processing you hear is the same either way.
+
+The easiest way to install ffmpeg is [Homebrew](https://brew.sh):
+
+1. If you don't have Homebrew yet, open **Terminal** and paste the install command from [brew.sh](https://brew.sh). Follow the steps it prints at the end.
+2. Run:
+
+   ```sh
+   brew install ffmpeg
+   ```
+
+3. That's it. ClearVoice looks for ffmpeg each time it analyzes, so you don't need to restart IINA.
+
+If you use [MacPorts](https://www.macports.org) instead, run `sudo port install ffmpeg`.
+
+ClearVoice finds ffmpeg automatically in `/opt/homebrew/bin`, `/usr/local/bin`, `/opt/local/bin` and `/usr/bin`. If yours is somewhere else (for example a standalone download), enter its full path under **Custom ffmpeg Path** in **Settings > Plugins > ClearVoice**.
 ## Usage
 
 1. Play a video or audio file and open the **ClearVoice** tab in the sidebar.
