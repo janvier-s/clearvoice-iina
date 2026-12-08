@@ -123,6 +123,10 @@ class StereoBiquad {
 // well but found too few phrase ends to decide within a 4 s analysis.) Speech can fade slowly by itself but can never
 // die faster than the room lets it, so the fast end of the distribution (p25)
 // is the room: dry speech reads ~0.1 s, a 0.6 s room ~0.5 s.
+// Two things used to fake a room. A steady floor in the band (buzz, fan) makes
+// a fade flatten out as it nears the floor, so the floor's power is taken off
+// before timing. And a phrase that dips and picks up again before it stops was
+// timed as one long decay, so a fall that climbs back up is not an offset.
 const DECAY_BLOCK_SECONDS = 0.005;
 const DECAY_LOOKAHEAD_BLOCKS = 60; // 300 ms
 const DECAY_PRE_BLOCKS = 20; // the peak must be the loudest of the last 100 ms
@@ -131,6 +135,14 @@ const DECAY_MIN_PEAK_DB = -50;
 const DECAY_FROM_DB = 6;
 const DECAY_TO_DB = 18;
 const DECAY_MAX_EVENTS = 400;
+const DECAY_MAX_REBOUND_DB = 12; // a new syllable, not the envelope wobbling (6-8 dB lost real offsets)
+// Floor = a low percentile of the band level. Echo never sits that low for
+// long, so in a room this stays well under the tails and barely changes them.
+const DECAY_FLOOR_MIN_DB = -140;
+const DECAY_FLOOR_BINS = 140; // 1 dB each, -140 to 0 dBFS
+const DECAY_FLOOR_PERCENTILE = 0.03;
+const DECAY_FLOOR_MIN_BLOCKS = 200; // 1 s before trusting it
+const DECAY_FLOOR_HALF_LIFE_BLOCKS = 2000; // forget the floor over ~10 s
 
 class DecayTracker {
   constructor(rate) {
@@ -138,9 +150,47 @@ class DecayTracker {
     this.lowpass = new StereoBiquad("lowpass", 4000, rate, 0.707);
     this.blockSamples = Math.max(1, Math.round(rate * DECAY_BLOCK_SECONDS));
     this.ring = new Float64Array(DECAY_RING);
+    this.floorHistogram = new Float64Array(DECAY_FLOOR_BINS);
     this.events = [];
     this.blockClock = 0;
+    this.clearFloor();
     this.reset();
+  }
+
+  clearFloor() {
+    this.floorHistogram.fill(0);
+    this.floorBlocks = 0;
+    this.floorSinceHalving = 0;
+  }
+
+  noteFloor(levelDb) {
+    const bin = clamp(Math.floor(levelDb - DECAY_FLOOR_MIN_DB), 0, DECAY_FLOOR_BINS - 1);
+    this.floorHistogram[bin] += 1;
+    this.floorBlocks += 1;
+    this.floorSinceHalving += 1;
+    if (this.floorSinceHalving >= DECAY_FLOOR_HALF_LIFE_BLOCKS) {
+      for (let i = 0; i < DECAY_FLOOR_BINS; i += 1) this.floorHistogram[i] *= 0.5;
+      this.floorBlocks *= 0.5;
+      this.floorSinceHalving = 0;
+    }
+  }
+
+  // Power of the steady floor in the band, 0 until there is enough to go on.
+  floorPower() {
+    if (this.floorBlocks < DECAY_FLOOR_MIN_BLOCKS) return 0;
+    const wanted = this.floorBlocks * DECAY_FLOOR_PERCENTILE;
+    let seen = 0;
+    for (let i = 0; i < DECAY_FLOOR_BINS; i += 1) {
+      seen += this.floorHistogram[i];
+      if (seen >= wanted) return 10 ** ((DECAY_FLOOR_MIN_DB + i) / 10);
+    }
+    return 0;
+  }
+
+  // The block's level with the floor's power taken off.
+  aboveFloor(index, floorPower) {
+    const levelDb = this.at(index);
+    return floorPower > 0 ? powerToDb(10 ** (levelDb / 10) - floorPower) : levelDb;
   }
 
   // Called at every discontinuity (skipped silence), so no offset spans a gap.
@@ -157,6 +207,7 @@ class DecayTracker {
   clear() {
     this.events = [];
     this.blockClock = 0;
+    this.clearFloor();
     this.reset();
   }
 
@@ -182,23 +233,34 @@ class DecayTracker {
     this.ring[this.written % DECAY_RING] = levelDb;
     this.written += 1;
     this.blockClock += 1;
+    this.noteFloor(levelDb);
     if (this.cooldown > 0) {
       this.cooldown -= 1;
       return;
     }
     if (this.written < DECAY_LOOKAHEAD_BLOCKS + DECAY_PRE_BLOCKS + 1) return;
     const candidate = this.written - 1 - DECAY_LOOKAHEAD_BLOCKS;
-    const peak = this.at(candidate);
-    if (peak < DECAY_MIN_PEAK_DB) return;
+    const rawPeak = this.at(candidate);
+    if (rawPeak < DECAY_MIN_PEAK_DB) return;
     for (let j = candidate - DECAY_PRE_BLOCKS; j <= candidate + 5; j += 1) {
-      if (this.at(j) > peak) return;
+      if (this.at(j) > rawPeak) return;
     }
-    if (this.at(candidate + DECAY_LOOKAHEAD_BLOCKS) >= peak - DECAY_TO_DB) return;
+    const floorPower = this.floorPower();
+    const peak = this.aboveFloor(candidate, floorPower);
+    if (this.aboveFloor(candidate + DECAY_LOOKAHEAD_BLOCKS, floorPower) >= peak - DECAY_TO_DB) return;
     let downFrom = 0;
     let downTo = 0;
+    let lowest = Infinity;
     for (let j = 1; j <= DECAY_LOOKAHEAD_BLOCKS; j += 1) {
-      const level = this.at(candidate + j);
-      if (!downFrom && level < peak - DECAY_FROM_DB) downFrom = j;
+      const level = this.aboveFloor(candidate + j, floorPower);
+      if (downFrom) {
+        if (level > lowest + DECAY_MAX_REBOUND_DB) return;
+        lowest = Math.min(lowest, level);
+      }
+      if (!downFrom && level < peak - DECAY_FROM_DB) {
+        downFrom = j;
+        lowest = level;
+      }
       if (level < peak - DECAY_TO_DB) {
         downTo = j;
         break;
@@ -226,6 +288,12 @@ const HUM_ORDERS = [1, 2, 3];
 const HUM_MIN_PROMINENCE_DB = 9;
 const HUM_MIN_PAUSE_PROMINENCE_DB = 9;
 const HUM_MIN_PAUSE_FRAMES = 12; // ~0.5 s of pauses
+// Hum holds a steady level through the pauses. A room tail of the voice also
+// stands out at its pitch there, but dies away: 60 dB per T60, so even a 1 s
+// room drops 2.6 dB from one 43 ms frame to the next. Measured on speech, hum
+// moved 0-2 dB a frame (also in rooms), tails 4-9 dB.
+const HUM_MAX_PAUSE_STEP_DB = 3;
+const HUM_MIN_PAUSE_STEPS = 4;
 
 function makeHumProbe(hz, sampleRate) {
   const bin = clamp(Math.round((hz * FFT_SIZE) / sampleRate), 2, FFT_HALF - 3);
@@ -567,7 +635,8 @@ class NarrationAnalyzer {
   // harmonics (100-180 Hz) overlap the voice's own pitch, which both masks real
   // hum and can mimic it, so they are judged only in the pauses. The fundamental
   // counts if it stands out in speech (as before) or in the pauses.
-  detectHum(active, pauses = []) {
+  // pauseSteps: [earlier, later] pairs of back-to-back pause frames.
+  detectHum(active, pauses = [], pauseSteps = []) {
     const usePauses = pauses.length >= HUM_MIN_PAUSE_FRAMES;
     let best = { frequency: null, prominenceDb: 0, harmonics: [] };
     for (let family = 0; family < HUM_MAINS.length; family += 1) {
@@ -580,7 +649,8 @@ class NarrationAnalyzer {
         const pauseLevel = usePauses ? this.percentileOf(pauses, (f) => f.humLevelDb[index], 0.5) : Number.NaN;
         const inSpeech = HUM_ORDERS[o] === 1
           && Number.isFinite(activeProm) && activeProm > HUM_MIN_PROMINENCE_DB && activeLevel > -60;
-        const inPauses = Number.isFinite(pauseProm) && pauseProm > HUM_MIN_PAUSE_PROMINENCE_DB && pauseLevel > -60;
+        const inPauses = Number.isFinite(pauseProm) && pauseProm > HUM_MIN_PAUSE_PROMINENCE_DB && pauseLevel > -60
+          && this.pauseLevelStep(pauseSteps, index) <= HUM_MAX_PAUSE_STEP_DB;
         if (inSpeech || inPauses) {
           const prominenceDb = Math.max(inSpeech ? activeProm : 0, inPauses ? pauseProm : 0);
           harmonics.push({
@@ -608,6 +678,13 @@ class NarrationAnalyzer {
       decayMedianSeconds: this.percentileOf(events, (e) => e.t60, 0.5),
       offsets: events.length,
     };
+  }
+
+  // Median change of a hum probe's level from one pause frame to the next.
+  // Infinity when there are too few to tell, so an unproven peak is not hum.
+  pauseLevelStep(pauseSteps, index) {
+    if (pauseSteps.length < HUM_MIN_PAUSE_STEPS) return Number.POSITIVE_INFINITY;
+    return this.percentileOf(pauseSteps, ([a, b]) => Math.abs(b.humLevelDb[index] - a.humLevelDb[index]), 0.5);
   }
 
   percentileOf(items, readValue, fraction) {
@@ -805,7 +882,13 @@ class NarrationAnalyzer {
     // so speech tails don't dilute steady hum.
     const pauseCeilingDb = Math.min(activeThresholdDb, this.percentileOf(frames, (f) => f.rmsDb, 0.1) + 6);
     const pauses = frames.filter((frame) => frame.rmsDb <= pauseCeilingDb);
-    const hum = this.detectHum(active, pauses);
+    const pauseSteps = [];
+    for (let i = 1; i < frames.length; i += 1) {
+      if (frames[i - 1].rmsDb <= pauseCeilingDb && frames[i].rmsDb <= pauseCeilingDb) {
+        pauseSteps.push([frames[i - 1], frames[i]]);
+      }
+    }
+    const hum = this.detectHum(active, pauses, pauseSteps);
 
     const activeRmsCount = this.fillSortedScratch(active, (f) => f.rmsDb);
     const activeRmsP10 = quantileFromSorted(this.scratch, activeRmsCount, 0.1);
