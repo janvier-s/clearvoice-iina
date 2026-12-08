@@ -20,6 +20,10 @@ const {
   computeBeforeAfterCurves,
   computeVoiceScore,
   computeImprovementSummary,
+  mergeMetrics,
+  roomCheckNeeded,
+  roomCheckConfirmsEcho,
+  humNotchList,
 } = requireLocal("narration-settings");
 const { analyzePcmBytes } = requireLocal("analyzer");
 const { AF_LABEL, compileLavfiChain, diffLavfiChains } = requireLocal("lavfi-compiler");
@@ -27,6 +31,8 @@ const { sampleAudioToPcm } = requireLocal("ffmpeg-sampler");
 const { createProfileStore } = requireLocal("profile-store");
 
 const PROFILES = ["broadcast", "warm", "crisp"];
+// Same length as the extension's room check: a second listen that alone has to show the echo.
+const ROOM_CHECK_SECONDS = 8;
 const profileStore = createProfileStore(file);
 
 const state = {
@@ -160,7 +166,12 @@ function describeFindings(settings) {
       "phase-inverted": "Phase-inverted channel",
     }[fix.reason] || "Stereo problem");
   }
-  if (settings.humNotch?.enabled) found.push(`Hum at ${Math.round(settings.humNotch.frequency)} Hz`);
+  if (settings.humNotch?.enabled) {
+    const freqs = humNotchList(settings.humNotch).filter((n) => n.enabled).map((n) => Math.round(n.frequency));
+    found.push(`Hum at ${(freqs.length ? freqs : [Math.round(settings.humNotch.frequency)]).join(", ")} Hz`);
+  }
+  // The room reading drives a room-aware EQ; ffmpeg has no dereverb stage to run.
+  if (settings.dereverb?.enabled) found.push("Room echo (EQ eased)");
   const floor = settings.measurements?.noiseFloorDb;
   if (settings.denoiser?.enabled && Number.isFinite(floor)) found.push(`Noise floor ${Math.round(floor)} dB`);
   if (settings.dynamicEq?.mud?.enabled) found.push("Muddy low-mids");
@@ -314,22 +325,44 @@ async function analyzeAndApply() {
       ? Math.min(Math.max(0, timePos), Math.max(0, duration - sampleSec))
       : 0;
 
-    const pcm = await sampleAudioToPcm({
-      ...getActiveAudioSource(mediaPath),
-      startSec,
-      durationSec: sampleSec,
-      preferredFfmpegPath: preferences.get("ffmpegPath") || "",
-      utils,
-      file,
-    });
+    const sampleAndAnalyze = async (fromSec, seconds) => {
+      const pcm = await sampleAudioToPcm({
+        ...getActiveAudioSource(mediaPath),
+        startSec: fromSec,
+        durationSec: seconds,
+        preferredFfmpegPath: preferences.get("ffmpegPath") || "",
+        utils,
+        file,
+      });
+      return analyzePcmBytes(pcm.bytes, {
+        sampleRate: pcm.sampleRate,
+        channels: pcm.channels,
+        maxActiveSeconds: seconds,
+      });
+    };
 
-    const metrics = analyzePcmBytes(pcm.bytes, {
-      sampleRate: pcm.sampleRate,
-      channels: pcm.channels,
-      maxActiveSeconds: sampleSec,
-    });
+    let metrics = await sampleAndAnalyze(startSec, sampleSec);
+    let settings = createNarrationSettings(metrics, { profile: state.profile });
 
-    const settings = createNarrationSettings(metrics, { profile: state.profile });
+    // Room check: the first listen leans echoey but heard too few phrase endings.
+    // Read the next stretch of the file; only its own reading can confirm the echo
+    // (pooling lets a stray sound-effect tail in the first pass outvote a dry room).
+    const checkStart = startSec + sampleSec;
+    if (roomCheckNeeded(metrics, settings) && (!duration || checkStart + 4 <= duration)) {
+      try {
+        const check = await sampleAndAnalyze(checkStart, ROOM_CHECK_SECONDS);
+        if (roomCheckConfirmsEcho(check)) {
+          const merged = mergeMetrics(metrics, check);
+          const next = createNarrationSettings(merged, { profile: state.profile });
+          if (next.dereverb?.enabled) {
+            metrics = merged;
+            settings = next;
+          }
+        }
+      } catch (err) {
+        console.warn("ClearVoice room check skipped:", err?.message || String(err));
+      }
+    }
     state.lastMetrics = metrics;
     state.settings = settings;
     state.enabled = true;

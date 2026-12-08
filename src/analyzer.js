@@ -43,7 +43,15 @@ function biquadCoefficients(type, frequency, sampleRate, q = 0.707, gainDb = 0, 
   let a1;
   let a2;
 
-  if (type === "highpass") {
+  if (type === "lowpass") {
+    const alpha = sine / (2 * q);
+    b0 = (1 - cosine) / 2;
+    b1 = 1 - cosine;
+    b2 = b0;
+    a0 = 1 + alpha;
+    a1 = -2 * cosine;
+    a2 = 1 - alpha;
+  } else if (type === "highpass") {
     const alpha = sine / (2 * q);
     b0 = (1 + cosine) / 2;
     b1 = -(1 + cosine);
@@ -107,6 +115,118 @@ class StereoBiquad {
   }
 }
 
+// Room decay: after a phrase ends abruptly, how fast does the 500-4000 Hz band
+// die away? Measured on a 5 ms envelope as the -6 to -18 dB part of the decay
+// extrapolated to 60 dB (the first few dB are mostly the direct sound stopping).
+// Only clean offsets count: a local peak that falls by 18 dB within 300 ms with
+// nothing louder just before it. (A stricter -10/-25 dB window read rooms just as
+// well but found too few phrase ends to decide within a 4 s analysis.) Speech can fade slowly by itself but can never
+// die faster than the room lets it, so the fast end of the distribution (p25)
+// is the room: dry speech reads ~0.1 s, a 0.6 s room ~0.5 s.
+const DECAY_BLOCK_SECONDS = 0.005;
+const DECAY_LOOKAHEAD_BLOCKS = 60; // 300 ms
+const DECAY_PRE_BLOCKS = 20; // the peak must be the loudest of the last 100 ms
+const DECAY_RING = 128;
+const DECAY_MIN_PEAK_DB = -50;
+const DECAY_FROM_DB = 6;
+const DECAY_TO_DB = 18;
+const DECAY_MAX_EVENTS = 400;
+
+class DecayTracker {
+  constructor(rate) {
+    this.highpass = new StereoBiquad("highpass", 500, rate, 0.707);
+    this.lowpass = new StereoBiquad("lowpass", 4000, rate, 0.707);
+    this.blockSamples = Math.max(1, Math.round(rate * DECAY_BLOCK_SECONDS));
+    this.ring = new Float64Array(DECAY_RING);
+    this.events = [];
+    this.blockClock = 0;
+    this.reset();
+  }
+
+  // Called at every discontinuity (skipped silence), so no offset spans a gap.
+  reset() {
+    this.highpass.reset();
+    this.lowpass.reset();
+    this.accumulator = 0;
+    this.sampleCount = 0;
+    this.previousPower = 0;
+    this.written = 0;
+    this.cooldown = 0;
+  }
+
+  clear() {
+    this.events = [];
+    this.blockClock = 0;
+    this.reset();
+  }
+
+  push(mono) {
+    const band = this.lowpass.process(this.highpass.process(mono, 0), 0);
+    this.accumulator += band * band;
+    this.sampleCount += 1;
+    if (this.sampleCount < this.blockSamples) return;
+    const power = this.accumulator / this.sampleCount;
+    // 10 ms moving average on a 5 ms hop, as in the offline measurement.
+    const smoothed = 0.5 * (power + this.previousPower);
+    this.previousPower = power;
+    this.accumulator = 0;
+    this.sampleCount = 0;
+    this.addBlock(powerToDb(smoothed));
+  }
+
+  at(index) {
+    return this.ring[index % DECAY_RING];
+  }
+
+  addBlock(levelDb) {
+    this.ring[this.written % DECAY_RING] = levelDb;
+    this.written += 1;
+    this.blockClock += 1;
+    if (this.cooldown > 0) {
+      this.cooldown -= 1;
+      return;
+    }
+    if (this.written < DECAY_LOOKAHEAD_BLOCKS + DECAY_PRE_BLOCKS + 1) return;
+    const candidate = this.written - 1 - DECAY_LOOKAHEAD_BLOCKS;
+    const peak = this.at(candidate);
+    if (peak < DECAY_MIN_PEAK_DB) return;
+    for (let j = candidate - DECAY_PRE_BLOCKS; j <= candidate + 5; j += 1) {
+      if (this.at(j) > peak) return;
+    }
+    if (this.at(candidate + DECAY_LOOKAHEAD_BLOCKS) >= peak - DECAY_TO_DB) return;
+    let downFrom = 0;
+    let downTo = 0;
+    for (let j = 1; j <= DECAY_LOOKAHEAD_BLOCKS; j += 1) {
+      const level = this.at(candidate + j);
+      if (!downFrom && level < peak - DECAY_FROM_DB) downFrom = j;
+      if (level < peak - DECAY_TO_DB) {
+        downTo = j;
+        break;
+      }
+    }
+    if (downFrom > 0 && downTo > downFrom) {
+      this.events.push({
+        t60: (downTo - downFrom) * DECAY_BLOCK_SECONDS * (60 / (DECAY_TO_DB - DECAY_FROM_DB)),
+        at: this.blockClock,
+      });
+      if (this.events.length > DECAY_MAX_EVENTS) this.events.shift();
+      this.cooldown = DECAY_LOOKAHEAD_BLOCKS;
+    }
+  }
+
+  // Drop events older than the adaptive window.
+  trim(maxAgeSeconds) {
+    const oldest = this.blockClock - maxAgeSeconds / DECAY_BLOCK_SECONDS;
+    while (this.events.length > 0 && this.events[0].at < oldest) this.events.shift();
+  }
+}
+
+const HUM_MAINS = [50, 60];
+const HUM_ORDERS = [1, 2, 3];
+const HUM_MIN_PROMINENCE_DB = 9;
+const HUM_MIN_PAUSE_PROMINENCE_DB = 9;
+const HUM_MIN_PAUSE_FRAMES = 12; // ~0.5 s of pauses
+
 function makeHumProbe(hz, sampleRate) {
   const bin = clamp(Math.round((hz * FFT_SIZE) / sampleRate), 2, FFT_HALF - 3);
   const neighbors = [];
@@ -167,8 +287,14 @@ class NarrationAnalyzer {
       if (frequency >= 250 && frequency <= 6000 && this.bandBinCounts[band] > 0) this.flatnessBands.push(band);
     }
 
-    this.humProbe50 = makeHumProbe(50, sampleRate);
-    this.humProbe60 = makeHumProbe(60, sampleRate);
+    // Mains hum and its 2nd/3rd harmonics (50/100/150 and 60/120/180 Hz). Fridges,
+    // ballasts and transformers often buzz at twice mains with no fundamental at all.
+    this.humProbes = [];
+    for (const mains of HUM_MAINS) {
+      for (const order of HUM_ORDERS) this.humProbes.push(makeHumProbe(mains * order, sampleRate));
+    }
+
+    this.decay = new DecayTracker(sampleRate);
 
     this.hann = new Float32Array(FFT_SIZE);
     this.windowSquareSum = 0;
@@ -220,6 +346,8 @@ class NarrationAnalyzer {
     this.segmentWeightedSquares = 0;
     this.highpass.reset();
     this.highShelf.reset();
+    // Called at every discontinuity (skipped silence), so no offset spans a gap.
+    this.decay.reset();
     this.fftWindow.fill(0);
     this.fftPosition = 0;
     this.fftCount = 0;
@@ -240,6 +368,7 @@ class NarrationAnalyzer {
     this.hangoverFrames = 0;
     this.hangoverDurationFrames = Math.round(this.sampleRate * SILENCE_HANGOVER_SECONDS);
     this.hangoverArmFrames = Math.round(this.sampleRate * SILENCE_ARM_SECONDS);
+    this.decay.clear();
     this.resetContiguousBuffers();
   }
 
@@ -341,8 +470,13 @@ class NarrationAnalyzer {
     const subBassRatio = totalBandPower > EPSILON ? subBassPower / totalBandPower : 0;
     const speechLike = spectralFlatness < 0.45 && subBassRatio < 0.35;
 
-    const hum50 = this.measureHumProbe(this.humProbe50, real, imaginary, normalization);
-    const hum60 = this.measureHumProbe(this.humProbe60, real, imaginary, normalization);
+    const humPromDb = new Float32Array(this.humProbes.length);
+    const humLevelDb = new Float32Array(this.humProbes.length);
+    for (let i = 0; i < this.humProbes.length; i += 1) {
+      const probe = this.measureHumProbe(this.humProbes[i], real, imaginary, normalization);
+      humPromDb[i] = probe.prominenceDb;
+      humLevelDb[i] = probe.levelDb;
+    }
 
     const speechDb = powerToDb(speechPower);
     const mudDb = powerToDb(mudPower);
@@ -375,10 +509,8 @@ class NarrationAnalyzer {
       leftPower,
       rightPower,
       crossPower,
-      hum50LevelDb: hum50.levelDb,
-      hum50PromDb: hum50.prominenceDb,
-      hum60LevelDb: hum60.levelDb,
-      hum60PromDb: hum60.prominenceDb,
+      humPromDb,
+      humLevelDb,
     });
   }
 
@@ -428,6 +560,54 @@ class NarrationAnalyzer {
     }
     if (count > 1) buf.subarray(0, count).sort();
     return count;
+  }
+
+  // Mains hum: pick the 50 or 60 Hz family whose strongest harmonic stands out
+  // most, and report every harmonic of it that is prominent. The 2nd/3rd
+  // harmonics (100-180 Hz) overlap the voice's own pitch, which both masks real
+  // hum and can mimic it, so they are judged only in the pauses. The fundamental
+  // counts if it stands out in speech (as before) or in the pauses.
+  detectHum(active, pauses = []) {
+    const usePauses = pauses.length >= HUM_MIN_PAUSE_FRAMES;
+    let best = { frequency: null, prominenceDb: 0, harmonics: [] };
+    for (let family = 0; family < HUM_MAINS.length; family += 1) {
+      const harmonics = [];
+      for (let o = 0; o < HUM_ORDERS.length; o += 1) {
+        const index = family * HUM_ORDERS.length + o;
+        const activeProm = this.percentileOf(active, (f) => f.humPromDb[index], 0.5);
+        const activeLevel = this.percentileOf(active, (f) => f.humLevelDb[index], 0.5);
+        const pauseProm = usePauses ? this.percentileOf(pauses, (f) => f.humPromDb[index], 0.5) : Number.NaN;
+        const pauseLevel = usePauses ? this.percentileOf(pauses, (f) => f.humLevelDb[index], 0.5) : Number.NaN;
+        const inSpeech = HUM_ORDERS[o] === 1
+          && Number.isFinite(activeProm) && activeProm > HUM_MIN_PROMINENCE_DB && activeLevel > -60;
+        const inPauses = Number.isFinite(pauseProm) && pauseProm > HUM_MIN_PAUSE_PROMINENCE_DB && pauseLevel > -60;
+        if (inSpeech || inPauses) {
+          const prominenceDb = Math.max(inSpeech ? activeProm : 0, inPauses ? pauseProm : 0);
+          harmonics.push({
+            order: HUM_ORDERS[o],
+            frequency: HUM_MAINS[family] * HUM_ORDERS[o],
+            prominenceDb,
+          });
+        }
+      }
+      if (harmonics.length === 0) continue;
+      const strongest = Math.max(...harmonics.map((h) => h.prominenceDb));
+      if (best.frequency === null || strongest > best.prominenceDb) {
+        best = { frequency: HUM_MAINS[family], prominenceDb: strongest, harmonics };
+      }
+    }
+    return best;
+  }
+
+  // Room decay time from clean phrase endings (see DecayTracker): p25 is the room.
+  measureReverb() {
+    const events = this.decay.events;
+    if (events.length === 0) return { decaySeconds: null, decayMedianSeconds: null, offsets: 0 };
+    return {
+      decaySeconds: this.percentileOf(events, (e) => e.t60, 0.25),
+      decayMedianSeconds: this.percentileOf(events, (e) => e.t60, 0.5),
+      offsets: events.length,
+    };
   }
 
   percentileOf(items, readValue, fraction) {
@@ -520,6 +700,7 @@ class NarrationAnalyzer {
         }
 
         this.hopMonoSquares += mono * mono;
+        this.decay.push(mono);
         this.segmentFrameCount += 1;
         this.totalFrames += 1;
         this.capturedFrames += 1;
@@ -620,18 +801,11 @@ class NarrationAnalyzer {
       }
     }
 
-    const hum50Prom = this.percentileOf(active, (f) => f.hum50PromDb, 0.5);
-    const hum50Level = this.percentileOf(active, (f) => f.hum50LevelDb, 0.5);
-    const hum60Prom = this.percentileOf(active, (f) => f.hum60PromDb, 0.5);
-    const hum60Level = this.percentileOf(active, (f) => f.hum60LevelDb, 0.5);
-    let hum = { frequency: null, prominenceDb: 0 };
-    const valid50 = Number.isFinite(hum50Prom) && hum50Prom > 9 && hum50Level > -60;
-    const valid60 = Number.isFinite(hum60Prom) && hum60Prom > 9 && hum60Level > -60;
-    if (valid50 && (!valid60 || hum50Prom >= hum60Prom)) {
-      hum = { frequency: 50, prominenceDb: hum50Prom };
-    } else if (valid60) {
-      hum = { frequency: 60, prominenceDb: hum60Prom };
-    }
+    // Pauses = frames near the quiet floor, not merely below the speech gate,
+    // so speech tails don't dilute steady hum.
+    const pauseCeilingDb = Math.min(activeThresholdDb, this.percentileOf(frames, (f) => f.rmsDb, 0.1) + 6);
+    const pauses = frames.filter((frame) => frame.rmsDb <= pauseCeilingDb);
+    const hum = this.detectHum(active, pauses);
 
     const activeRmsCount = this.fillSortedScratch(active, (f) => f.rmsDb);
     const activeRmsP10 = quantileFromSorted(this.scratch, activeRmsCount, 0.1);
@@ -733,6 +907,7 @@ class NarrationAnalyzer {
       bandMedianDb,
       rumbleRatioDb: this.percentileOf(tonalFrames, (f) => f.rumbleRatioDb, 0.5),
       hum,
+      reverb: this.measureReverb(),
       dynamicEq: {
         mud: mudDynamic,
         harsh: harshDynamic,

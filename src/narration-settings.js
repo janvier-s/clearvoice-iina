@@ -9,7 +9,7 @@ const DEFAULT_F0_HZ = 145;
 // recommends them in settings.denoiser.enabled / settings.exciter.enabled).
 const DEFAULT_CONTROLS = {
   eqAmount: 1,
-  dynamicsAmount: 0.95,
+  dynamicsAmount: 0.85,
   toneDb: 0,
   dryWet: 0.85,
   outputTrimDb: 0,
@@ -18,6 +18,9 @@ const DEFAULT_CONTROLS = {
   // Denoise strength relative to the analysis' recommendation (Light 0.5 / Medium 1 / Strong 1.6).
   denoiseAmount: 1,
   exciter: false,
+  // Off in IINA: ffmpeg has no late-reverb suppressor, so the stage never runs and
+  // the voice score must not credit it. The room reading still drives the room EQ.
+  dereverb: false,
   // Dynamics stage switches (on by default; switching one off also skips its DSP).
   gate: true,
   dynamicEq: true,
@@ -26,6 +29,8 @@ const DEFAULT_CONTROLS = {
 };
 
 // Per-stage on/off switches shown in the popup's effects rack.
+// No "dereverb" here: ffmpeg has no late-reverb suppressor, so the plugin never runs
+// that stage. Its room reading still drives the room-aware EQ.
 const STAGE_SWITCHES = ["denoise", "gate", "dynamicEq", "deesser", "compressor", "exciter", "loudness"];
 
 const SPECTRUM_FREQS = Array.from({ length: 33 }, (_, i) => (
@@ -45,6 +50,7 @@ function normalizeControls(controls) {
     loudness: Boolean(controls?.loudness),
     denoise: Boolean(controls?.denoise ?? DEFAULT_CONTROLS.denoise),
     exciter: Boolean(controls?.exciter ?? DEFAULT_CONTROLS.exciter),
+    dereverb: Boolean(controls?.dereverb ?? DEFAULT_CONTROLS.dereverb),
     gate: Boolean(controls?.gate ?? DEFAULT_CONTROLS.gate),
     dynamicEq: Boolean(controls?.dynamicEq ?? DEFAULT_CONTROLS.dynamicEq),
     deesser: Boolean(controls?.deesser ?? DEFAULT_CONTROLS.deesser),
@@ -208,7 +214,22 @@ function disabledBand(spec) {
   };
 }
 
+// 0 for a dry or treated room; 0.4-1 when dereverb switches on, rising with the
+// room's decay. A bare room piles its echo into the low-mids, so there the
+// "excess" over the speech target is mostly room, not voice, and can be cut
+// deeper and wider than a clean voice should be.
+const ROOM_MID_MIN_DIP_DB = 5;
+const ROOM_MID_MAX_BOOST_DB = 3.5;
+
+function roomEqWeight(metrics) {
+  const dereverb = makeDereverb(metrics);
+  if (!dereverb.enabled) return 0;
+  const decay = Number(metrics.reverb.decaySeconds);
+  return round(0.4 + 0.6 * clamp((decay - 0.3) / (DEREVERB_FULL_DECAY - 0.3), 0, 1), 2);
+}
+
 function fitParametricBands(metrics, highpass, profile = "broadcast") {
+  const room = roomEqWeight(metrics);
   const frequencies = metrics.bandFrequencies;
   const measured = metrics.bandMedianDb;
   const f0 = clamp(Number(metrics.fundamentalHz) || DEFAULT_F0_HZ, 95, 240);
@@ -295,24 +316,37 @@ function fitParametricBands(metrics, highpass, profile = "broadcast") {
     if (peakIdx !== -1) {
       const smoothVal = smoothedResidual[peakIdx];
       const local = Number.isFinite(prominence[peakIdx]) ? Math.max(0, prominence[peakIdx]) : 0;
-      const broad = smoothVal * 0.75;
+      // Broad excess normally counts at 75% (it may be the voice's own warmth);
+      // in an echoey low end it is mostly room, so it counts in full.
+      const roomBroad = room > 0 && (spec.id === "low" || spec.id === "lowMid");
+      const broad = smoothVal * (roomBroad ? 0.75 + 0.2 * room : 0.75);
       cutScore = Math.min(smoothVal * 1.15, Math.max(local, broad));
       cutSharpness = local;
     }
 
     // Evaluate boost candidate: deepest smooth deficiency in band.
     const dipIdx = extremeIndex(smoothedResidual, boostIndices, "min");
-    const boostScore = dipIdx !== -1 && Number.isFinite(smoothedResidual[dipIdx])
+    let boostScore = dipIdx !== -1 && Number.isFinite(smoothedResidual[dipIdx])
       ? Math.max(0, -smoothedResidual[dipIdx])
       : 0;
+    // In an echoey room, lift presence a little so the direct voice reads over the echo.
+    const roomPresence = room > 0 && (spec.id === "presence" || spec.id === "brilliance");
+    if (roomPresence && dipIdx !== -1) boostScore += 1.5 * room;
+    const roomBody = room > 0 && (spec.id === "low" || spec.id === "lowMid");
 
     // Asymmetric Q: cut narrow (1.25–2.2), boost wide (0.9–1.15).
     // Respect per-band deadzones so studio chest warmth, mid scoops, and crisp highs aren't undone.
     const minCutScore = spec.minCutScore ?? 1.4;
     const minBoostScore = spec.minBoostScore ?? 1.2;
     if (cutScore >= boostScore && cutScore > minCutScore && peakIdx !== -1) {
-      const gain = clamp((cutScore - (minCutScore - 1.05)) * 0.75, 0, spec.maxCut);
+      const depth = roomBody ? 0.75 + 0.15 * room : 0.75;
+      const maxCut = roomBody ? spec.maxCut + 2 * room : spec.maxCut;
+      const gain = clamp((cutScore - (minCutScore - 1.05)) * depth, 0, maxCut);
       if (gain >= 0.7) {
+        const narrowQ = clamp(1.25 + cutSharpness * 0.14, 1.25, 2.2);
+        // Room build-up is broad, so widen the cut towards Q 1.2 as the room gets worse
+        // (any wider and its skirt digs into the room's 800 Hz-1 kHz hole: thin).
+        const q = roomBody ? narrowQ + (1.2 - narrowQ) * room : narrowQ;
         return {
           id: spec.id,
           label: spec.label,
@@ -320,7 +354,7 @@ function fitParametricBands(metrics, highpass, profile = "broadcast") {
           enabled: true,
           frequency: Math.round(frequencies[peakIdx]),
           gain: -round(gain),
-          q: round(clamp(1.25 + cutSharpness * 0.14, 1.25, 2.2), 2),
+          q: round(q, 2),
         };
       }
     } else if (spec.maxBoost > 0 && boostScore > minBoostScore && dipIdx !== -1) {
@@ -336,6 +370,22 @@ function fitParametricBands(metrics, highpass, profile = "broadcast") {
           q: spec.boostQ || 0.95,
         };
       }
+    } else if (spec.id === "mid" && room > 0 && boostScore > ROOM_MID_MIN_DIP_DB && dipIdx !== -1) {
+      // The mid band never boosts a clean voice (that sounds nasal). A bare room,
+      // though, scoops a broad hole around 1 kHz under its low-mid build-up: the
+      // "hollow, boxy" sound. Fill only a deep, broad hole, gently and wide.
+      const gain = clamp((boostScore - ROOM_MID_MIN_DIP_DB + 1) * 0.4, 0, ROOM_MID_MAX_BOOST_DB * room);
+      if (gain >= 0.7) {
+        return {
+          id: spec.id,
+          label: spec.label,
+          type: "peaking",
+          enabled: true,
+          frequency: Math.round(frequencies[dipIdx]),
+          gain: round(gain),
+          q: 0.9,
+        };
+      }
     }
 
     return disabledBand(spec);
@@ -344,7 +394,7 @@ function fitParametricBands(metrics, highpass, profile = "broadcast") {
   // Protect speaker fundamental (F0) from excessive static low-band cuts that thin out rich voices.
   const lowBand = eqBands.find((b) => b.id === "low");
   if (lowBand?.enabled && lowBand.gain < 0 && Math.abs(lowBand.frequency - f0) / f0 < 0.22) {
-    lowBand.gain = Math.max(lowBand.gain, -2.0);
+    lowBand.gain = Math.max(lowBand.gain, -2.0 - 1 * room);
   }
 
   // Sibilance-aware guard: never pile brilliance/air/exciter onto an already sibilant voice,
@@ -542,6 +592,53 @@ function makeDenoiser(metrics) {
   };
 }
 
+// Late-reverb suppression for bare, echoey rooms. metrics.reverb.decaySeconds is
+// the room's decay time read from the fast end of speech offsets (dry speech
+// ~0.1 s, treated rooms < 0.3 s). The worklet's model wants the true T60, which
+// that reading underestimates by ~15%.
+const DEREVERB_MIN_DECAY = 0.35;
+const DEREVERB_FULL_DECAY = 0.6;
+const DEREVERB_MIN_OFFSETS = 3;
+// A 4 s analysis holds too few phrase endings to tell a room from a voice that
+// simply fades its word endings (dry speech read as "roomy" in 14-28% of 4 s
+// windows, never in 8 s ones). Refine and Adaptive pool enough speech.
+const DEREVERB_MIN_ACTIVE_SECONDS = 6;
+const DISABLED_DEREVERB = Object.freeze({ enabled: false, decaySeconds: 0, maxReductionDb: 0, amount: 0 });
+
+// After a short analysis: the room reading leans echoey but there was too little
+// speech to be sure. Worth a second, longer listen before deciding.
+function roomCheckNeeded(metrics, settings) {
+  if (!metrics || settings?.dereverb?.enabled) return false;
+  const decay = Number(metrics.reverb?.decaySeconds);
+  return Number.isFinite(decay) && decay >= DEREVERB_MIN_DECAY && Number(metrics.reverb?.offsets) >= 1;
+}
+
+// After the room check: its own reading has to show the echo. Pooling it with the
+// short pass lets two stray tails there (a sound effect or music fading out)
+// outvote a dry longer listen, which then strips body from a dry voice.
+function roomCheckConfirmsEcho(checkMetrics) {
+  const decay = Number(checkMetrics?.reverb?.decaySeconds);
+  return Number.isFinite(decay) && decay >= DEREVERB_MIN_DECAY
+    && Number(checkMetrics.reverb.offsets) >= DEREVERB_MIN_OFFSETS;
+}
+
+function makeDereverb(metrics) {
+  const reverb = metrics.reverb;
+  const decay = Number(reverb?.decaySeconds);
+  if (!reverb || !Number.isFinite(decay) || decay < DEREVERB_MIN_DECAY
+    || !(Number(reverb.offsets) >= DEREVERB_MIN_OFFSETS)
+    || !(Number(metrics.activeSeconds) >= DEREVERB_MIN_ACTIVE_SECONDS)) {
+    return { ...DISABLED_DEREVERB };
+  }
+  const strength = clamp((decay - 0.3) / (DEREVERB_FULL_DECAY - 0.3), 0, 1);
+  return {
+    enabled: true,
+    decaySeconds: round(clamp(decay * 1.15, 0.3, 1.2), 2),
+    maxReductionDb: round(8 + 7 * strength),
+    amount: round(0.8 + 0.2 * strength, 2),
+  };
+}
+
 function makeDynamicEq(metrics) {
   const dyn = metrics.dynamicEq || {};
   const buildBand = (bandMetrics, minHz, maxHz, defaultHz, q, ratioMinDb, minVarDb, threshOffsetDb, maxCapDb) => {
@@ -570,18 +667,52 @@ function makeDynamicEq(metrics) {
   };
 }
 
+const HUM_MAINS = [50, 60];
+const HUM_ORDERS = [1, 2, 3];
+const HUM_NOTCH_Q = 8;
+const MAX_HUM_NOTCHES = HUM_ORDERS.length;
+const DISABLED_HUM_NOTCH = Object.freeze({ enabled: false, frequency: 60, gain: 0, q: HUM_NOTCH_Q, notches: [] });
+
+function isMainsHarmonic(frequency) {
+  return HUM_MAINS.some((mains) => HUM_ORDERS.some((order) => mains * order === frequency));
+}
+
+// The individual notches of a hum filter. Settings saved before harmonic
+// support carry a single top-level notch and no `notches` list.
+function humNotchList(humNotch) {
+  if (!humNotch) return [];
+  if (Array.isArray(humNotch.notches)) return humNotch.notches;
+  return humNotch.enabled
+    ? [{ enabled: true, frequency: humNotch.frequency, gain: humNotch.gain, q: humNotch.q || HUM_NOTCH_Q }]
+    : [];
+}
+
+// Top-level fields mirror the deepest active notch so older readers (labels,
+// penalties) keep working; `notches` holds every harmonic being cut.
+function buildHumNotch(notches) {
+  const active = notches.filter((notch) => notch.enabled);
+  if (active.length === 0) return { ...DISABLED_HUM_NOTCH, notches: [] };
+  const deepest = active.reduce((a, b) => (b.gain < a.gain ? b : a));
+  return { enabled: true, frequency: deepest.frequency, gain: deepest.gain, q: HUM_NOTCH_Q, notches: active };
+}
+
 function makeHumNotch(metrics) {
   const hum = metrics.hum;
-  if (!hum || (hum.frequency !== 50 && hum.frequency !== 60) || !Number.isFinite(hum.prominenceDb) || hum.prominenceDb <= 9) {
-    return { enabled: false, frequency: 60, gain: 0, q: 8 };
-  }
-  const cut = clamp((hum.prominenceDb - 6) * 0.7, 3, 12);
-  return {
-    enabled: true,
-    frequency: hum.frequency,
-    gain: -round(cut),
-    q: 8,
-  };
+  if (!hum || !HUM_MAINS.includes(hum.frequency)) return buildHumNotch([]);
+  const harmonics = Array.isArray(hum.harmonics)
+    ? hum.harmonics
+    : [{ order: 1, frequency: hum.frequency, prominenceDb: hum.prominenceDb }];
+  const notches = harmonics
+    .filter((h) => isMainsHarmonic(h.frequency) && Number.isFinite(h.prominenceDb) && h.prominenceDb > 9)
+    .sort((a, b) => a.frequency - b.frequency)
+    .slice(0, MAX_HUM_NOTCHES)
+    .map((h) => ({
+      enabled: true,
+      frequency: h.frequency,
+      gain: -round(clamp((h.prominenceDb - 6) * 0.7, 3, 12)),
+      q: HUM_NOTCH_Q,
+    }));
+  return buildHumNotch(notches);
 }
 
 function makeDeesser(metrics) {
@@ -739,6 +870,7 @@ function createNarrationSettings(metrics, options = {}) {
   const highpass = makeHighPass(metrics);
   const humNotch = makeHumNotch(metrics);
   const denoiser = makeDenoiser(metrics);
+  const dereverb = makeDereverb(metrics);
   const expander = makeExpander(metrics);
   const { eqBands, exciter, beforeSpectrumDb } = fitParametricBands(metrics, highpass, profile);
   const dynamicEq = makeDynamicEq(metrics);
@@ -772,6 +904,7 @@ function createNarrationSettings(metrics, options = {}) {
     highpass,
     humNotch,
     denoiser,
+    dereverb,
     expander,
     eqBands,
     exciter,
@@ -798,6 +931,7 @@ function createNarrationSettings(metrics, options = {}) {
       snrDb: round(snrDb),
       noiseFloorDb: Number.isFinite(metrics.noiseFloorDb) ? round(metrics.noiseFloorDb) : -55,
       rumbleRatioDb: round(rumbleRatioDb),
+      reverbDecaySeconds: Number.isFinite(metrics.reverb?.decaySeconds) ? round(metrics.reverb.decaySeconds, 2) : 0,
       fundamentalHz: Math.round(clamp(Number(metrics.fundamentalHz) || DEFAULT_F0_HZ, 95, 240)),
       activeSeconds: round(metrics.activeSeconds),
       analyzedSeconds: round(Number.isFinite(metrics.durationSeconds) ? metrics.durationSeconds : metrics.activeSeconds),
@@ -815,6 +949,7 @@ function scaleSettings(settings, controls = {}) {
   const loudnessOn = Boolean(controls.loudness);
   const denoiseOn = Boolean(controls.denoise ?? DEFAULT_CONTROLS.denoise);
   const exciterOn = Boolean(controls.exciter ?? DEFAULT_CONTROLS.exciter);
+  const dereverbOn = Boolean(controls.dereverb ?? DEFAULT_CONTROLS.dereverb);
   const gateOn = Boolean(controls.gate ?? DEFAULT_CONTROLS.gate);
   const dynamicEqOn = Boolean(controls.dynamicEq ?? DEFAULT_CONTROLS.dynamicEq);
   const deesserOn = Boolean(controls.deesser ?? DEFAULT_CONTROLS.deesser);
@@ -830,8 +965,7 @@ function scaleSettings(settings, controls = {}) {
   };
 
   const eqBands = normalizeEqBands(settings).map(scaleBand);
-  const baseHum = settings.humNotch || { enabled: false, frequency: 60, gain: 0, q: 8 };
-  const humNotch = scaleBand(baseHum);
+  const humNotch = buildHumNotch(humNotchList(settings.humNotch).map(scaleBand));
 
   const baseComp = settings.compressor || {
     enabled: false,
@@ -857,6 +991,8 @@ function scaleSettings(settings, controls = {}) {
 
   const baseDenoiser = settings.denoiser || { enabled: false, maxReductionDb: 0, overSubtraction: 1.4 };
   const scaledDenoise = (baseDenoiser.enabled && denoiseOn) ? round(baseDenoiser.maxReductionDb * dynamicsAmount * clampDenoiseAmount(controls.denoiseAmount)) : 0;
+  const baseDereverb = settings.dereverb || DISABLED_DEREVERB;
+  const scaledDereverb = (baseDereverb.enabled && dereverbOn) ? round(baseDereverb.maxReductionDb * dynamicsAmount) : 0;
 
   const scaleDynBand = (band, fallbackFreq, fallbackQ) => {
     const b = band || { enabled: false, frequency: fallbackFreq, q: fallbackQ, threshold: -30, maxReduction: 0, ratio: 2.6 };
@@ -905,6 +1041,11 @@ function scaleSettings(settings, controls = {}) {
       ...baseDenoiser,
       enabled: Boolean(baseDenoiser.enabled && scaledDenoise >= 0.5),
       maxReductionDb: scaledDenoise >= 0.5 ? scaledDenoise : 0,
+    },
+    dereverb: {
+      ...baseDereverb,
+      enabled: Boolean(baseDereverb.enabled && scaledDereverb >= 1),
+      maxReductionDb: scaledDereverb >= 1 ? scaledDereverb : 0,
     },
     expander: {
       ...baseExpander,
@@ -1011,17 +1152,45 @@ function mergeMetrics(base, incoming) {
     levelP75Db: wAvg(a?.levelP75Db, b?.levelP75Db),
   });
 
-  let hum = { frequency: null, prominenceDb: 0 };
-  if (base.hum?.frequency && base.hum.frequency === incoming.hum?.frequency) {
-    hum = {
-      frequency: base.hum.frequency,
-      prominenceDb: wAvg(base.hum.prominenceDb, incoming.hum.prominenceDb),
+  const mergeHum = (a, b) => {
+    if (a?.frequency && a.frequency === b?.frequency) {
+      const listOf = (h) => (Array.isArray(h.harmonics)
+        ? h.harmonics
+        : [{ order: 1, frequency: h.frequency, prominenceDb: h.prominenceDb }]);
+      const byOrder = new Map();
+      for (const h of listOf(a)) byOrder.set(h.order, h);
+      for (const h of listOf(b)) {
+        const prev = byOrder.get(h.order);
+        byOrder.set(h.order, prev ? { ...h, prominenceDb: wAvg(prev.prominenceDb, h.prominenceDb) } : h);
+      }
+      const harmonics = [...byOrder.values()].sort((x, y) => x.order - y.order);
+      return {
+        frequency: a.frequency,
+        prominenceDb: Math.max(0, ...harmonics.map((h) => h.prominenceDb)),
+        harmonics,
+      };
+    }
+    if ((b?.prominenceDb || 0) > (a?.prominenceDb || 0)) return b;
+    if (a?.frequency) return a;
+    return { frequency: null, prominenceDb: 0, harmonics: [] };
+  };
+  const hum = mergeHum(base.hum, incoming.hum);
+
+  // Room decay: pool the two readings by how many offsets each one saw.
+  const mergeReverb = (a, b) => {
+    const na = Number.isFinite(a?.decaySeconds) ? Number(a.offsets) || 0 : 0;
+    const nb = Number.isFinite(b?.decaySeconds) ? Number(b.offsets) || 0 : 0;
+    if (na + nb === 0) return { decaySeconds: null, decayMedianSeconds: null, offsets: 0 };
+    const pool = (key) => {
+      const va = Number(a?.[key]);
+      const vb = Number(b?.[key]);
+      if (!Number.isFinite(va) || na === 0) return Number.isFinite(vb) ? vb : null;
+      if (!Number.isFinite(vb) || nb === 0) return va;
+      return (va * na + vb * nb) / (na + nb);
     };
-  } else if ((incoming.hum?.prominenceDb || 0) > (base.hum?.prominenceDb || 0)) {
-    hum = incoming.hum;
-  } else if (base.hum?.frequency) {
-    hum = base.hum;
-  }
+    return { decaySeconds: pool("decaySeconds"), decayMedianSeconds: pool("decayMedianSeconds"), offsets: na + nb };
+  };
+  const reverb = mergeReverb(base.reverb, incoming.reverb);
 
   return {
     ...incoming,
@@ -1048,6 +1217,7 @@ function mergeMetrics(base, incoming) {
     bandMedianDb,
     rumbleRatioDb: wAvg(base.rumbleRatioDb, incoming.rumbleRatioDb),
     hum,
+    reverb,
     dynamicEq: {
       mud: mergeBurst(base.dynamicEq?.mud, incoming.dynamicEq?.mud),
       harsh: mergeBurst(base.dynamicEq?.harsh, incoming.dynamicEq?.harsh),
@@ -1142,7 +1312,8 @@ function refineSettingsFromProcessed(baseSettings, processedMetrics, options = {
       }
     }
 
-    const nextGain = round(clamp(curGain + delta, -spec.maxCut, spec.maxBoost));
+    // A room-widened cut may sit deeper than the band's usual limit; keep it.
+    const nextGain = round(clamp(curGain + delta, Math.min(-spec.maxCut, curGain), Math.max(spec.maxBoost, curGain)));
     const appliedDelta = nextGain - curGain;
     bandDeltas.push(appliedDelta);
 
@@ -1159,7 +1330,7 @@ function refineSettingsFromProcessed(baseSettings, processedMetrics, options = {
   const refinedScoreEqBands = EQ_BAND_SPECS.map((spec, idx) => {
     const cur = baseScoreBands[idx] || disabledBand(spec);
     const curGain = cur.enabled ? Number(cur.gain || 0) : 0;
-    const nextGain = round(clamp(curGain + (bandDeltas[idx] || 0), -spec.maxCut, spec.maxBoost));
+    const nextGain = round(clamp(curGain + (bandDeltas[idx] || 0), Math.min(-spec.maxCut, curGain), Math.max(spec.maxBoost, curGain)));
     if (Math.abs(nextGain) < 0.5) return { ...cur, enabled: false, gain: 0 };
     return { ...cur, enabled: true, gain: nextGain };
   });
@@ -1298,9 +1469,16 @@ function blendSettings(current, target, alpha = 0.25) {
   const tgtBands = normalizeEqBands(target);
   const eqBands = tgtBands.map((tgt, i) => blendBand(curBands[i], tgt, a));
 
-  const curHum = current.humNotch || { enabled: false, frequency: 60, gain: 0, q: 8 };
-  const tgtHum = target.humNotch || { enabled: false, frequency: 60, gain: 0, q: 8 };
-  const humNotch = blendBand(curHum, tgtHum, a);
+  // Hum notches are matched by frequency: one that only exists on one side
+  // fades in or out against a disabled notch at the same frequency.
+  const curHum = humNotchList(current.humNotch);
+  const tgtHum = humNotchList(target.humNotch);
+  const humFrequencies = [...new Set([...curHum, ...tgtHum].map((n) => n.frequency))].sort((x, y) => x - y);
+  const findHum = (list, frequency) => list.find((n) => n.frequency === frequency)
+    || { enabled: false, frequency, gain: 0, q: HUM_NOTCH_Q };
+  const humNotch = buildHumNotch(humFrequencies
+    .map((frequency) => blendBand(findHum(curHum, frequency), findHum(tgtHum, frequency), a))
+    .slice(0, MAX_HUM_NOTCHES));
 
   const curDeesser = current.deesser;
   const tgtDeesser = target.deesser;
@@ -1359,6 +1537,21 @@ function blendSettings(current, target, alpha = 0.25) {
     overSubtraction: tgtDen.overSubtraction || 1.4,
   };
 
+  const curDer = current.dereverb?.enabled ? current.dereverb : null;
+  const tgtDer = target.dereverb?.enabled ? target.dereverb : null;
+  const derRed = round(lerpDeadband(curDer ? curDer.maxReductionDb : 0, tgtDer ? tgtDer.maxReductionDb : 0, a, 0.3));
+  // A side that is off keeps the other side's room model while its depth fades.
+  const derFrom = curDer || tgtDer || DISABLED_DEREVERB;
+  const derTo = tgtDer || curDer || DISABLED_DEREVERB;
+  const dereverb = derRed >= 1
+    ? {
+      enabled: true,
+      maxReductionDb: derRed,
+      decaySeconds: round(derFrom.decaySeconds + (derTo.decaySeconds - derFrom.decaySeconds) * a, 2),
+      amount: round(derFrom.amount + (derTo.amount - derFrom.amount) * a, 2),
+    }
+    : { ...DISABLED_DEREVERB };
+
   const blendDynBand = (cur, tgt, defaultFreq, defaultQ) => {
     const c = cur || { enabled: false, frequency: defaultFreq, q: defaultQ, threshold: -30, maxReduction: 0, ratio: 2.6 };
     const t = tgt || c;
@@ -1407,6 +1600,7 @@ function blendSettings(current, target, alpha = 0.25) {
     highpass,
     humNotch,
     denoiser,
+    dereverb,
     expander,
     eqBands,
     exciter,
@@ -1491,8 +1685,10 @@ function computeEqResponseDb(settings, controls, frequencies, sampleRate = 48000
   if (effective.highpass?.enabled) {
     stages.push(biquadCoeffs("highpass", effective.highpass.frequency, effective.highpass.q || 0.707, 0, sampleRate));
   }
-  if (effective.humNotch?.enabled && Math.abs(effective.humNotch.gain) > 0.05) {
-    stages.push(biquadCoeffs("peaking", effective.humNotch.frequency, effective.humNotch.q || 8, effective.humNotch.gain, sampleRate));
+  for (const notch of humNotchList(effective.humNotch)) {
+    if (notch.enabled && Math.abs(notch.gain) > 0.05) {
+      stages.push(biquadCoeffs("peaking", notch.frequency, notch.q || HUM_NOTCH_Q, notch.gain, sampleRate));
+    }
   }
   for (const band of effective.eqBands) {
     if (band.enabled && Math.abs(band.gain) > 0.05) {
@@ -1643,11 +1839,18 @@ function computeVoiceScore(settings, controls = DEFAULT_CONTROLS) {
   const mufflePenaltyAfter = clamp(muffleDeficitAfter * 0.22, 0, 2.8);
   const stereoPenalty = settings.stereoFix?.enabled ? 2.2 : 0;
   const humPenalty = settings.humNotch?.enabled ? 1.8 : 0;
+  // Room echo: only scored when the analysis found enough to switch dereverb on,
+  // so clean recordings score exactly as before. Dereverb removes the late tail,
+  // not the early reflections, so it only recovers part of the penalty.
+  const reverbPenalty = settings.dereverb?.enabled
+    ? clamp(((Number(settings.dereverb.decaySeconds) || 0) - 0.3) * 3, 0.3, 1.6)
+    : 0;
+  const reverbRecoveryRatio = (controls?.dereverb ?? DEFAULT_CONTROLS.dereverb) ? 0.4 : 0;
   const deessPenalty = settings.deesser?.enabled ? clamp((settings.deesser.maxReduction || 0) * 0.22, 0, 1.2) : 0;
   const dynMudPenalty = settings.dynamicEq?.mud?.enabled ? clamp((settings.dynamicEq.mud.maxReduction || 0) * 0.14, 0, 0.5) : 0;
   const dynHarshPenalty = settings.dynamicEq?.harsh?.enabled ? clamp((settings.dynamicEq.harsh.maxReduction || 0) * 0.14, 0, 0.5) : 0;
   const dynamicsStagePenalty = deessPenalty + dynMudPenalty + dynHarshPenalty;
-  const stagePenalty = stereoPenalty + humPenalty + dynamicsStagePenalty;
+  const stagePenalty = stereoPenalty + humPenalty + reverbPenalty + dynamicsStagePenalty;
 
   const clarityBefore = round(
     clamp(10 - (noisePenalty + rumblePenalty + mufflePenaltyBefore + stagePenalty), 1.5, 10),
@@ -1668,6 +1871,7 @@ function computeVoiceScore(settings, controls = DEFAULT_CONTROLS) {
     + mufflePenaltyAfter
     + stereoPenalty * (1 - 0.70 * stereoAmount)
     + humPenalty * (1 - 0.70 * eqAmount)
+    + reverbPenalty * (1 - reverbRecoveryRatio * dynamicsAmount)
     + dynamicsStagePenalty * (1 - 0.70 * dynamicsAmount);
   const clarityAfter = round(
     clamp(10 - clarityPenaltyAfter, 1.5, Math.max(clarityBefore, 9.8)),
@@ -1790,4 +1994,8 @@ module.exports = {
   computeBeforeAfterCurves,
   computeVoiceScore,
   computeImprovementSummary,
+  roomCheckNeeded,
+  roomCheckConfirmsEcho,
+  humNotchList,
+  MAX_HUM_NOTCHES,
 };

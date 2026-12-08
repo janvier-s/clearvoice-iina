@@ -8,7 +8,7 @@ function loadNarrationSettings() {
   }
 }
 
-const { clamp, scaleSettings } = loadNarrationSettings();
+const { clamp, humNotchList, scaleSettings } = loadNarrationSettings();
 
 const AF_LABEL = "@clearvoice";
 // mpv's af-command takes the label without the leading "@".
@@ -177,7 +177,7 @@ function buildFilters(settings, controls, mix) {
     : {
         ...controls,
         eqAmount: Number(controls?.eqAmount ?? 1) * mix,
-        dynamicsAmount: Number(controls?.dynamicsAmount ?? 0.95) * mix,
+        dynamicsAmount: Number(controls?.dynamicsAmount ?? 0.85) * mix,
         toneDb: Number(controls?.toneDb ?? 0) * mix,
         outputTrimDb: Number(controls?.outputTrimDb ?? 0) * mix,
       };
@@ -202,12 +202,14 @@ function buildFilters(settings, controls, mix) {
     push("highpass", filter("highpass", [["f", f], ["p", 2]]));
   }
 
-  // 3. Mains hum notch
-  if (effective.humNotch?.enabled && Math.abs(effective.humNotch.gain) >= 0.2) {
-    const f = Math.round(clamp(effective.humNotch.frequency || 60, 45, 70));
-    const q = fmt(clamp(effective.humNotch.q || 8, 2, 16), 2);
-    const g = fmt(clamp(effective.humNotch.gain, -12, -0.2), 2);
-    push("humNotch", filter("equalizer", [["f", f], ["t", "q"], ["w", q], ["g", g]]));
+  // 3. Mains hum notches: the fundamental and/or its 2nd/3rd harmonics (50-180 Hz).
+  // One stage per frequency, so a knob that drops a shallow notch parks it at neutral.
+  for (const notch of humNotchList(effective.humNotch)) {
+    if (!notch.enabled || Math.abs(notch.gain) < 0.2) continue;
+    const f = Math.round(clamp(notch.frequency || 60, 45, 190));
+    const q = fmt(clamp(notch.q || 8, 2, 16), 2);
+    const g = fmt(clamp(notch.gain, -12, -0.2), 2);
+    push(`humNotch:${f}`, filter("equalizer", [["f", f], ["t", "q"], ["w", q], ["g", g]]));
   }
 
   // 4. FFT Denoiser (opt-in)

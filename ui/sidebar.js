@@ -334,7 +334,7 @@
     // Rotary knobs
     const c = state.controls || {};
     const eqPct = Math.round((c.eqAmount ?? 1) * 100);
-    const dynPct = Math.round((c.dynamicsAmount ?? 0.95) * 100);
+    const dynPct = Math.round((c.dynamicsAmount ?? 0.85) * 100);
     const toneDb = Number(c.toneDb ?? 0);
     const mixPct = Math.round((c.dryWet ?? 0.85) * 100);
     const trimDb = Number(c.outputTrimDb ?? 0);

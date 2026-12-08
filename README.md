@@ -12,8 +12,8 @@ It works best on spoken-word content: lectures, podcasts, interviews, documentar
 
 ## Features
 
-- **One-click analysis.** Measures the voice spectrum, loudness (LUFS), pitch, mains hum, noise floor, stereo balance, harsh and muddy bursts, and sibilance, then builds a chain for that recording.
-- **Tailored processing.** EQ, hum notch, denoiser, gate, compressor, dynamic EQ, de-esser, exciter, loudness leveling and a limiter. Only the stages the recording needs are used.
+- **One-click analysis.** Measures the voice spectrum, loudness (LUFS), pitch, mains hum and its harmonics, room echo, noise floor, stereo balance, harsh and muddy bursts, and sibilance, then builds a chain for that recording.
+- **Tailored processing.** EQ (room-aware when the recording is echoey), hum notches, denoiser, gate, compressor, dynamic EQ, de-esser, exciter, loudness leveling and a limiter. Only the stages the recording needs are used.
 - **Seamless tuning.** Knobs and stage switches update the running filters in place, so there are no dropouts while you adjust.
 - **A/B compare.** Hold the A/B button, or press `Ctrl+Shift+B`, to hear the original audio instantly.
 - **Remembers your settings.** Profiles are saved per folder or per file and applied before playback starts, so the next episode in a series sounds right from the first second.
@@ -76,7 +76,7 @@ Under **Settings > Plugins > ClearVoice**:
 ## How it works
 
 1. ClearVoice extracts a short PCM sample around the playback position with `ffmpeg`. This takes around 50 to 150 ms on local files.
-2. A pure JavaScript analyzer measures a 48-band long-term speech spectrum, K-weighted loudness, fundamental frequency, 50/60 Hz hum, stereo phase and balance, noise floor, dynamic range, and sibilance.
+2. A pure JavaScript analyzer measures a 48-band long-term speech spectrum, K-weighted loudness, fundamental frequency, 50/60 Hz hum and its 2nd/3rd harmonics, room decay time from phrase endings, stereo phase and balance, noise floor, dynamic range, and sibilance.
 3. The results are compiled into a single labeled `lavfi` audio filter (`@clearvoice`) built from FFmpeg filters such as `highpass`, `equalizer`, `afftdn`, `agate`, `adynamicequalizer`, `deesser`, `acompressor`, `aexciter` and `alimiter`.
 4. Every stage the analysis selected stays in the graph. Knobs, stage switches and A/B only move parameters between their working values and neutral values with mpv's `af-command`, so the graph is never rebuilt while you listen.
 

@@ -4,11 +4,13 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
 
-const { analyzePcmBytes } = require("../src/analyzer");
+const { analyzePcmBytes, analyzePcmFloat32 } = require("../src/analyzer");
 const {
   DEFAULT_CONTROLS,
   createNarrationSettings,
   computeVoiceScore,
+  roomCheckNeeded,
+  roomCheckConfirmsEcho,
 } = require("../src/narration-settings");
 const { AF_LABEL, RUNTIME_PARAMS, compileLavfiChain, diffLavfiChains } = require("../src/lavfi-compiler");
 const { createProfileStore, getProfileKey } = require("../src/profile-store");
@@ -348,4 +350,125 @@ test("denoise strength scales the recommended reduction", () => {
   const nr = (amount) => Number(compileLavfiChain(settings, { ...DEFAULT_CONTROLS, dryWet: 1, denoiseAmount: amount })
     .filters.find((f) => f.name === "afftdn").params.find(([k]) => k === "nr")[1]);
   assert.ok(nr(0.5) < nr(1) && nr(1) < nr(1.6));
+});
+
+// Syllable-like bursts (on/off every 0.25 s) over a steady background tone, so the
+// analysis sees both speech frames and short pauses. Mono samples.
+function burstySpeech({ voiceHz, voiceAmp, humHz, humAmp, seconds = 8 }) {
+  const rate = 48000;
+  const out = new Float32Array(rate * seconds);
+  for (let i = 0; i < out.length; i += 1) {
+    const t = i / rate;
+    const voiced = Math.floor(t / 0.25) % 2 === 0 ? 1 : 0;
+    out[i] = voiced * (voiceAmp * Math.sin(2 * Math.PI * voiceHz * t)
+      + 0.08 * Math.sin(2 * Math.PI * 700 * t) + 0.03 * Math.sin(2 * Math.PI * 2400 * t))
+      + humAmp * Math.sin(2 * Math.PI * humHz * t);
+  }
+  return out;
+}
+
+test("analyzer finds 120 Hz harmonic hum in the pauses with no 60 Hz fundamental, and the chain notches it", () => {
+  const metrics = analyzePcmFloat32(burstySpeech({ voiceHz: 230, voiceAmp: 0.12, humHz: 120, humAmp: 0.01 }),
+    { sampleRate: 48000, channels: 1, maxActiveSeconds: 8 });
+  assert.equal(metrics.hum.frequency, 60);
+  assert.deepEqual(metrics.hum.harmonics.map((h) => h.frequency), [120]);
+
+  const settings = createNarrationSettings(metrics, { profile: "broadcast" });
+  assert.deepEqual(settings.humNotch.notches.map((n) => n.frequency), [120]);
+  const chain = compileLavfiChain(settings, DEFAULT_CONTROLS);
+  const notch = chain.filters.find((f) => f.stage === "humNotch:120");
+  assert.ok(notch, `expected a 120 Hz notch in ${chain.afValue}`);
+  assert.equal(new Map(notch.params).get("f"), 120);
+});
+
+test("analyzer does not mistake a voice pitched at 120 Hz for hum", () => {
+  const metrics = analyzePcmFloat32(burstySpeech({ voiceHz: 120, voiceAmp: 0.12, humHz: 120, humAmp: 0 }),
+    { sampleRate: 48000, channels: 1, maxActiveSeconds: 8 });
+  assert.equal(metrics.hum.frequency, null);
+  assert.equal(metrics.hum.harmonics.length, 0);
+});
+
+test("hum notches saved by 1.0.0 (one notch, no list) still compile", () => {
+  const metrics = analyzePcmBytes(synthesizeSpeechPcm({ durationSec: 5, withHum60: true }),
+    { sampleRate: 48000, channels: 2, maxActiveSeconds: 8 });
+  const settings = createNarrationSettings(metrics, { profile: "broadcast" });
+  const { notches, ...legacyHum } = settings.humNotch;
+  assert.ok(notches.length >= 1);
+  const chain = compileLavfiChain({ ...settings, humNotch: legacyHum }, DEFAULT_CONTROLS);
+  assert.ok(chain.filters.some((f) => f.stage === `humNotch:${legacyHum.frequency}`));
+});
+
+// Noise "phrases" (0.4 s on, 0.6 s off) whose ends stop dead or ring out with an
+// exponential room tail of the given T60. Deterministic noise, mono.
+function roomBursts(t60, seconds) {
+  const rate = 48000;
+  const out = new Float32Array(Math.round(seconds * rate));
+  let seed = 987654321;
+  const noise = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return (seed / 0xffffffff) * 2 - 1;
+  };
+  let tail = 0;
+  for (let i = 0; i < out.length; i += 1) {
+    if ((i % rate) / rate < 0.4) {
+      tail = 1;
+      out[i] = 0.15 * noise();
+    } else {
+      tail = t60 > 0 ? tail * Math.exp(-6.9 / (t60 * rate)) : 0;
+      out[i] = 0.15 * tail * noise() + 0.0003 * noise();
+    }
+  }
+  return out;
+}
+
+const analyzeRoom = (t60, seconds = 12) => analyzePcmFloat32(roomBursts(t60, seconds),
+  { sampleRate: 48000, channels: 1, maxActiveSeconds: seconds });
+
+test("analyzer reads a long room tail and stays near zero for dry phrase ends", () => {
+  const dry = analyzeRoom(0).reverb;
+  assert.ok(dry.offsets >= 3, `dry offsets ${dry.offsets}`);
+  assert.ok(dry.decaySeconds < 0.15, `dry decay ${dry.decaySeconds}`);
+  const room = analyzeRoom(0.6).reverb;
+  assert.ok(room.offsets >= 3, `room offsets ${room.offsets}`);
+  assert.ok(room.decaySeconds > 0.45 && room.decaySeconds < 0.75, `room decay ${room.decaySeconds}`);
+});
+
+test("an echoey room changes the EQ, the score keeps the echo penalty, and no dereverb is claimed", () => {
+  // Give the measured noise a boxy voice spectrum: low-mid build-up (+6 dB,
+  // 250-600 Hz) over a scooped 0.8-1.4 kHz (-9 dB), which is what a bare room does.
+  const boxy = (m) => ({
+    ...m,
+    bandMedianDb: m.bandMedianDb.map((db, i) => {
+      const f = m.bandFrequencies[i];
+      return db + (f >= 250 && f <= 600 ? 6 : 0) + (f >= 800 && f <= 1400 ? -9 : 0);
+    }),
+  });
+  const roomMetrics = boxy(analyzeRoom(0.6));
+  const dryMetrics = boxy(analyzeRoom(0));
+  const room = createNarrationSettings(roomMetrics, { profile: "broadcast" });
+  const dry = createNarrationSettings(dryMetrics, { profile: "broadcast" });
+  assert.equal(room.dereverb.enabled, true, "room reading should drive the room-aware EQ");
+  assert.equal(dry.dereverb.enabled, false);
+
+  // Same spectrum, only the room reading differs: the room EQ must differ.
+  const asDry = createNarrationSettings({ ...roomMetrics, reverb: dryMetrics.reverb }, { profile: "broadcast" });
+  const gains = (s) => s.eqBands.map((b) => b.gain).join(",");
+  assert.notEqual(gains(room), gains(asDry));
+
+  // The plugin never runs a dereverb stage, so the score must not credit one.
+  assert.equal(DEFAULT_CONTROLS.dereverb, false);
+  const credited = computeVoiceScore(room, { ...DEFAULT_CONTROLS, dereverb: true });
+  const honest = computeVoiceScore(room, DEFAULT_CONTROLS);
+  assert.ok(honest.after < credited.after, `honest ${honest.after} vs credited ${credited.after}`);
+});
+
+test("room check runs only when a short listen leans echoey, and needs its own reading to confirm", () => {
+  const short = analyzeRoom(0.6, 5);
+  const shortSettings = createNarrationSettings(short, { profile: "broadcast" });
+  assert.equal(shortSettings.dereverb.enabled, false, "5 s holds too little speech to decide");
+  assert.equal(roomCheckNeeded(short, shortSettings), true);
+  assert.equal(roomCheckConfirmsEcho(analyzeRoom(0.6, 8)), true);
+  assert.equal(roomCheckConfirmsEcho(analyzeRoom(0, 8)), false);
+  const dry = analyzeRoom(0, 8);
+  assert.equal(roomCheckNeeded(dry, createNarrationSettings(dry, { profile: "broadcast" })), false);
 });
