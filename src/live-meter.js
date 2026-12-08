@@ -4,30 +4,54 @@
 //
 // IINA ships FFmpeg's libraries (libavfilter) but not the ffmpeg program, and a plugin
 // cannot read the player's audio directly. So ClearVoice puts a measuring branch in the
-// player's own audio filter chain while the video plays and gets the exact samples back
+// player's own audio filter chain while the video plays and gets the samples back
 // out through filter metadata:
 //
 //   1. The branch is split into COPIES copies; copy k drops its first k samples.
 //   2. amerge stacks them (L0 R0 L1 R1 ...) and aresample with filter_size=0 keeps every
 //      COPIES-th sample without filtering, so channel pair k at step m holds the stereo
 //      sample at time COPIES*m + k.
-//   3. aeval packs each pair into one double: q(L) + q(R)/1e6, q(x) = round((x+1)*5e5),
-//      plus an offset by position in a 3-value frame (+4e6, +2e6, 0).
-//   4. astats on 3-value frames reports Max (always value 0), Min (always value 2) and the
-//      mean (which gives value 1), and ametadata prints them to a text file.
+//   3. aeval packs every three of those 2*COPIES samples into one integer,
+//      q(a)*2^30 + q(b)*2^15 + q(c) with q(x) = round(x*16383) + 16384 (15 bits each),
+//      plus a large offset set by the value's position in a 6-value frame (FRAME_OFFSETS).
+//   4. astats on 6-value frames reports six exact linear measures: min and max level, the
+//      mean, and the min, max and mean absolute difference between neighbours. The offsets
+//      fix which value is smallest/largest, which neighbour gap is smallest/largest and the
+//      sign of every gap, so the six measures solve for the six values exactly (integers
+//      under 2^50, so %f printing and the divisions by 6 and 5 round back losslessly).
+//      ametadata prints them to a text file.
 //
-// Cost is set by how many values astats reports (about 3 us each), so packing two samples
-// per value and three values per frame keeps it near 15% of one core while listening.
-// Samples come back quantized to 2e-6 (about -114 dBFS), well under any recording's floor.
+// astats costs a fixed ~10-25 us per channel per frame (it recomputes an 8192-bin entropy
+// every frame, whatever is measured), so the cost is set by how many channel-frames carry
+// the audio: 18 samples per channel-frame here. threads=1 keeps it from waking a thread
+// pool for every tiny frame.
+// Samples come back quantized to 15 bits (step 6e-5, about -84 dBFS; rounding noise near
+// -95 dBFS), under the noise floor of the material ClearVoice is meant for.
 //
 // The audio the viewer hears passes through the branch's first asplit output untouched.
 
 const METER_LABEL = "@clearvoice-meter";
 const METER_RATE = 48000;
+// aresample only picks samples exactly (filter_size=0) for power-of-two ratios.
 const METER_COPIES = 16;
-const VALUES_PER_FRAME = 3;
-const POSITION_OFFSETS = [4e6, 2e6, 0];
-const QUANT = 5e5;
+const VALUES_PER_FRAME = 6;
+const SAMPLES_PER_VALUE = 3;
+const QUANT = 16383;
+const QZERO = 16384;
+const B15 = 2 ** 15;
+const B30 = 2 ** 30;
+const SPAN = 2 ** 45;
+// Offsets (in SPANs) by position in the frame. Every value spans less than one SPAN, so:
+// value 0 is always the minimum and value 5 the maximum; neighbour gaps are
+// +3, -1, +3, -3, +5 SPANs give or take one, so gap 2 is always the smallest and gap 5
+// the largest, and every gap's sign is known.
+const FRAME_OFFSETS = [0, 3, 2, 5, 2, 7];
+
+// Values per step: 2*copies samples, three per value (the last value may carry fewer).
+function meterChannels(copies) {
+  if (!Number.isInteger(copies) || copies < 2) throw new Error(`Bad meter copies: ${copies}`);
+  return Math.ceil((2 * copies) / SAMPLES_PER_VALUE);
+}
 
 // lavfi option values here are single-quoted; these characters would end or split them.
 const UNSAFE_PATH = /['\\:,;[\]\n\r]/;
@@ -43,6 +67,7 @@ function isSafeMeterPath(path) {
 function buildMeterGraph(outputPath, copies = METER_COPIES) {
   if (!isSafeMeterPath(outputPath)) throw new Error(`Unsafe meter path: ${outputPath}`);
   const K = copies;
+  const channels = meterChannels(K);
   const parts = [];
   let splits = "";
   let merged = "";
@@ -57,17 +82,23 @@ function buildMeterGraph(outputPath, copies = METER_COPIES) {
       ? "[cvt0]anull[cvd0]"
       : `[cvt${k}]atrim=start_sample=${k},asetpts=PTS-STARTPTS[cvd${k}]`);
   }
-  const offset = `${POSITION_OFFSETS[0]}*eq(mod(n\\,3)\\,0)+${POSITION_OFFSETS[1]}*eq(mod(n\\,3)\\,1)`;
+  const offsetTerms = FRAME_OFFSETS
+    .map((units, position) => (units ? `${units}*eq(mod(n\\,${VALUES_PER_FRAME})\\,${position})` : ""))
+    .filter(Boolean);
+  const offset = `${SPAN}*(${offsetTerms.join("+")})`;
+  const q = (sample) => `(round(clip(val(${sample})\\,-1\\,1)*${QUANT})+${QZERO})`;
   const exprs = [];
-  for (let j = 0; j < K; j += 1) {
-    exprs.push(`round((val(${2 * j})+1)*${QUANT})+round((val(${2 * j + 1})+1)*${QUANT})*1e-6+${offset}`);
+  for (let j = 0; j < channels; j += 1) {
+    const i = SAMPLES_PER_VALUE * j;
+    const slot = (sample) => (sample < 2 * K ? q(sample) : String(QZERO));
+    exprs.push(`${slot(i)}*${B30}+${slot(i + 1)}*${B15}+${slot(i + 2)}+${offset}`);
   }
   parts.push(
     `${merged}amerge=inputs=${K}`
     + `,aresample=${METER_RATE / K}:filter_size=0:phase_shift=0`
-    + `,aeval='${exprs.join("|")}':c=${K}c`
+    + `,aeval='${exprs.join("|")}'` // one output channel per expression
     + `,asetnsamples=n=${VALUES_PER_FRAME}:p=0`
-    + ",astats=metadata=1:reset=1:measure_overall=none:measure_perchannel=DC_offset+Min_level+Max_level"
+    + ",astats=threads=1:metadata=1:reset=1:measure_overall=none:measure_perchannel=DC_offset+Min_level+Max_level+Min_difference+Max_difference+Mean_difference"
     + `,ametadata=mode=print:file='${outputPath}'`
     + ",anullsink",
   );
@@ -80,18 +111,42 @@ function buildMeterAfValue(outputPath, copies = METER_COPIES) {
   return `${METER_LABEL}:lavfi=graph=%${graph.length}%${graph}`;
 }
 
-function unpackValue(value, out, index) {
-  let hi = Math.floor(value);
-  let lo = Math.round((value - hi) * 1e6);
-  if (lo >= 1e6) {
-    hi += 1;
-    lo -= 1e6;
-  } else if (lo < 0) {
-    hi -= 1;
-    lo += 1e6;
-  }
-  out[index] = hi / QUANT - 1;
-  out[index + 1] = lo / QUANT - 1;
+// The three samples packed in one value (offset already removed), in order.
+function unpackValue(value, out3) {
+  const a = Math.floor(value / B30);
+  const rest = value - a * B30;
+  const b = Math.floor(rest / B15);
+  out3[0] = (a - QZERO) / QUANT;
+  out3[1] = (b - QZERO) / QUANT;
+  out3[2] = (rest - b * B15 - QZERO) / QUANT;
+}
+
+// astats measures read per channel, by slot.
+const MEASURE_SLOTS = {
+  Min_level: 0,
+  Max_level: 1,
+  DC_offset: 2,
+  Min_difference: 3,
+  Max_difference: 4,
+  Mean_difference: 5,
+};
+const MEASURES = 6;
+
+/**
+ * The six packed values of one channel's frame from its astats measures (see FRAME_OFFSETS):
+ *   v0 = min, v5 = max, v5 - v4 = max gap, v1 - v2 = min gap,
+ *   sum = 6 * mean, and the sum of |gaps| = 5 * mean gap = -v0 + 2v1 - 2v2 + 2v3 - 2v4 + v5.
+ */
+function solveFrame(values, base) {
+  const v0 = values[base];
+  const v5 = values[base + 1];
+  const sum = Math.round(values[base + 2] * VALUES_PER_FRAME);
+  const minGap = values[base + 3];
+  const v4 = v5 - values[base + 4];
+  const gapSum = Math.round(values[base + 5] * (VALUES_PER_FRAME - 1));
+  const v3 = (gapSum + v0 - v5 + 2 * v4 - 2 * minGap) / 2;
+  const v1PlusV2 = sum - v0 - v3 - v4 - v5;
+  return [v0, (v1PlusV2 + minGap) / 2, (v1PlusV2 - minGap) / 2, v3, v4, v5];
 }
 
 function growFloat(array, needed) {
@@ -111,6 +166,8 @@ function growFloat(array, needed) {
 class MeterDecoder {
   constructor(copies = METER_COPIES) {
     this.copies = copies;
+    this.channels = meterChannels(copies);
+    this.unpacked = new Float64Array(SAMPLES_PER_VALUE);
     this.segments = [];
     this.pendingText = "";
     this.needsRestart = false;
@@ -191,7 +248,7 @@ class MeterDecoder {
       this.finishFrame();
       const match = /^frame:(\d+)\s+pts:(-?\d+)/.exec(line);
       this.frame = match
-        ? { number: Number(match[1]), pts: Number(match[2]), values: new Array(this.copies * 3), count: 0 }
+        ? { number: Number(match[1]), pts: Number(match[2]), values: new Array(this.channels * MEASURES), count: 0 }
         : null;
       return;
     }
@@ -203,13 +260,13 @@ class MeterDecoder {
     const dot2 = key.lastIndexOf(".");
     const dot1 = key.lastIndexOf(".", dot2 - 1);
     const channel = Number(key.slice(dot1 + 1, dot2)) - 1;
-    if (!(channel >= 0 && channel < this.copies)) return;
+    if (!(channel >= 0 && channel < this.channels)) return;
     const measure = key.slice(dot2 + 1);
-    const slot = measure === "Max_level" ? 0 : measure === "Min_level" ? 1 : measure === "DC_offset" ? 2 : -1;
-    if (slot < 0) return;
+    const slot = MEASURE_SLOTS[measure];
+    if (slot === undefined) return;
     const value = Number(line.slice(eq + 1));
     if (!Number.isFinite(value)) return;
-    const index = channel * 3 + slot;
+    const index = channel * MEASURES + slot;
     if (this.frame.values[index] === undefined) this.frame.count += 1;
     this.frame.values[index] = value;
   }
@@ -217,7 +274,7 @@ class MeterDecoder {
   finishFrame() {
     const frame = this.frame;
     this.frame = null;
-    if (!frame || frame.count !== this.copies * 3) return;
+    if (!frame || frame.count !== this.channels * MEASURES) return;
 
     const continues = this.lastFrameNumber >= 0
       && frame.number === this.lastFrameNumber + 1
@@ -238,18 +295,16 @@ class MeterDecoder {
     const needed = (start + VALUES_PER_FRAME * K) * 2;
     this.current.samples = growFloat(this.current.samples, needed);
     const out = this.current.samples;
-    for (let j = 0; j < K; j += 1) {
-      const max = frame.values[j * 3];
-      const min = frame.values[j * 3 + 1];
-      const mean = frame.values[j * 3 + 2];
-      const packed = [
-        max - POSITION_OFFSETS[0],
-        3 * mean - max - min - POSITION_OFFSETS[1],
-        min - POSITION_OFFSETS[2],
-      ];
+    for (let j = 0; j < this.channels; j += 1) {
+      const packed = solveFrame(frame.values, j * MEASURES);
       for (let p = 0; p < VALUES_PER_FRAME; p += 1) {
-        const t = start + p * K + j;
-        unpackValue(packed[p], out, t * 2);
+        unpackValue(packed[p] - FRAME_OFFSETS[p] * SPAN, this.unpacked);
+        // Sample i of a step is channel (i & 1) of copy (i >> 1), heard at time p*K + copy.
+        for (let s = 0; s < SAMPLES_PER_VALUE; s += 1) {
+          const i = SAMPLES_PER_VALUE * j + s;
+          if (i >= 2 * K) break;
+          out[(start + p * K + (i >> 1)) * 2 + (i & 1)] = this.unpacked[s];
+        }
       }
     }
     this.current.length = start + VALUES_PER_FRAME * K;
