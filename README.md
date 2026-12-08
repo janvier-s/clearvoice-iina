@@ -75,7 +75,7 @@ Under **Settings > Plugins > ClearVoice**:
 
 ## How it works
 
-1. ClearVoice extracts a short PCM sample around the playback position with `ffmpeg`. This takes around 50 to 150 ms on local files. Without ffmpeg, it adds a measuring branch to the start of IINA's audio filters while the video plays and reads the samples back (rounded to 15 bits) through filter metadata (see `src/live-meter.js`). Listening uses about a fifth of one CPU core. The audio you hear is unchanged, and the branch is removed once ClearVoice has heard enough.
+1. ClearVoice extracts a short PCM sample around the playback position with `ffmpeg`. This takes around 50 to 150 ms on local files. Without ffmpeg, it adds a measuring branch to the start of IINA's audio filters while the video plays and reads the samples back through filter metadata (see `src/live-meter.js`). Listening uses about a quarter of one CPU core. The audio you hear is unchanged, and the branch is removed once ClearVoice has heard enough.
 2. A pure JavaScript analyzer measures a 48-band long-term speech spectrum, K-weighted loudness, fundamental frequency, 50/60 Hz hum and its 2nd/3rd harmonics, room decay time from phrase endings, stereo phase and balance, noise floor, dynamic range, and sibilance.
 3. The results are compiled into a single labeled `lavfi` audio filter (`@clearvoice`) built from FFmpeg filters such as `highpass`, `equalizer`, `afftdn`, `agate`, `adynamicequalizer`, `deesser`, `acompressor`, `aexciter` and `alimiter`.
 4. Every stage the analysis selected stays in the graph. Knobs, stage switches and A/B only move parameters between their working values and neutral values with mpv's `af-command`, so the graph is never rebuilt while you listen.

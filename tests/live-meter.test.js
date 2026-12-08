@@ -85,7 +85,7 @@ function findShift(decoded, reference) {
   return best.shift;
 }
 
-test("the meter graph hands back the stereo samples, rounded to 15 bits, through ffmpeg", () => {
+test("the meter graph hands back the stereo samples through ffmpeg", () => {
   withTmpDir((dir) => {
     const reference = synthStereo(6);
     const decoder = new MeterDecoder();
@@ -103,8 +103,8 @@ test("the meter graph hands back the stereo samples, rounded to 15 bits, through
       for (const c of [0, 1]) maxError = Math.max(maxError, Math.abs(samples[2 * t + c] - reference[2 * (t + shift) + c]));
       maxLeftRightGap = Math.max(maxLeftRightGap, Math.abs(samples[2 * t] - samples[2 * t + 1]));
     }
-    // 15-bit transport: within half a step (0.5 / 16383), plus float32 storage.
-    assert.ok(maxError <= 0.5 / 16383 + 1e-7, `max sample error ${maxError}`);
+    // 22-bit transport: within half a step (0.5 / (2^21 - 1)), plus float32 storage.
+    assert.ok(maxError <= 0.5 / (2 ** 21 - 1) + 1e-7, `max sample error ${maxError}`);
     assert.ok(maxLeftRightGap > 0.01, "left and right stay distinct");
   });
 });
