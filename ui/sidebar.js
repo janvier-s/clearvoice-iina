@@ -251,7 +251,11 @@
     if (!state) return;
 
     // Status badge & master toggle
-    if (state.analyzing) {
+    const listening = state.listening;
+    if (listening) {
+      els.badge.textContent = listening.paused ? "Paused" : "Listening…";
+      els.badge.classList.toggle("active", !listening.paused);
+    } else if (state.analyzing) {
       els.badge.textContent = "Analyzing…";
       els.badge.classList.add("active");
     } else if (state.enabled && state.hasSettings && state.bypass) {
@@ -275,8 +279,15 @@
     els.abBtn.setAttribute("aria-pressed", state.bypass ? "true" : "false");
 
     // Analyze button
-    els.analyzeBtn.disabled = state.analyzing || !state.hasMedia;
-    if (state.analyzing) {
+    // While listening the button stops listening, so it stays enabled.
+    els.analyzeBtn.disabled = (state.analyzing || !state.hasMedia) && !listening;
+    if (listening) {
+      const heard = Math.floor(listening.heard);
+      const total = Math.round(listening.target);
+      els.analyzeLabel.textContent = listening.paused
+        ? `Press play to keep listening (${heard}/${total} s)`
+        : `${listening.phase === "room" ? "Checking the room" : "Listening"}… ${heard}/${total} s · Stop`;
+    } else if (state.analyzing) {
       els.analyzeLabel.textContent = "Analyzing speech…";
     } else if (state.hasSettings) {
       els.analyzeLabel.textContent = "Re-analyze Here";
@@ -286,8 +297,12 @@
 
     if (!state.hasMedia) {
       els.hintText.textContent = "Open a video or audio file in IINA to analyze.";
+    } else if (listening) {
+      els.hintText.textContent = "ffmpeg isn't installed, so ClearVoice listens as the video plays. With ffmpeg (brew install ffmpeg) analysis is instant.";
     } else if (state.savedScope) {
       els.hintText.textContent = `Saved for this ${state.savedScope}. Seek to another part to re-analyze.`;
+    } else if (state.ffmpegAvailable === false) {
+      els.hintText.textContent = "Listens to the next few seconds of playback and builds a custom chain. Install ffmpeg (brew install ffmpeg) for instant analysis.";
     } else {
       els.hintText.textContent = "Samples speech at the current position and builds a custom chain.";
     }

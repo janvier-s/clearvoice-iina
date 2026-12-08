@@ -25,9 +25,10 @@ const {
   roomCheckConfirmsEcho,
   humNotchList,
 } = requireLocal("narration-settings");
-const { analyzePcmBytes } = requireLocal("analyzer");
+const { analyzePcmBytes, analyzeStereoSegments } = requireLocal("analyzer");
 const { AF_LABEL, compileLavfiChain, diffLavfiChains } = requireLocal("lavfi-compiler");
-const { sampleAudioToPcm } = requireLocal("ffmpeg-sampler");
+const { resolveFfmpegBinary, sampleAudioToPcm } = requireLocal("ffmpeg-sampler");
+const { METER_LABEL, METER_RATE, buildMeterAfValue, MeterDecoder, bytesToText, isSafeMeterPath } = requireLocal("live-meter");
 const { createProfileStore } = requireLocal("profile-store");
 
 const PROFILES = ["broadcast", "warm", "crisp"];
@@ -40,6 +41,8 @@ const state = {
   mediaTitle: "",
   enabled: false,
   analyzing: false,
+  // Without ffmpeg, ClearVoice listens while the video plays: { heard, target, paused, phase }.
+  listening: null,
   error: "",
   profile: normalizeProfile(preferences.get("defaultProfile")),
   controls: normalizeControls(DEFAULT_CONTROLS),
@@ -205,6 +208,8 @@ function buildUiPayload() {
     bypass: state.bypass,
     findings: describeFindings(settings),
     analyzing: state.analyzing,
+    listening: state.listening,
+    ffmpegAvailable: Boolean(resolveFfmpegBinary(preferences.get("ffmpegPath") || "", utils, file)),
     error: state.error,
     profile: state.profile,
     controls,
@@ -300,8 +305,44 @@ function getActiveAudioSource(mediaPath) {
   }
 }
 
+function finishAnalysis(metrics, settings) {
+  state.lastMetrics = metrics;
+  state.settings = settings;
+  state.enabled = true;
+  state.error = "";
+
+  applyFilterChain();
+  saveCurrentProfile({ immediate: true });
+
+  const label = state.profile.charAt(0).toUpperCase() + state.profile.slice(1);
+  showOsd(`ClearVoice: ${label} applied`);
+}
+
+// Room check: the first listen leans echoey but heard too few phrase endings, so a second,
+// separate listen decides. Only its own reading can confirm the echo (pooling lets a stray
+// sound-effect tail in the first pass outvote a dry room).
+function applyRoomCheck(metrics, settings, check) {
+  if (!roomCheckConfirmsEcho(check)) return { metrics, settings };
+  const merged = mergeMetrics(metrics, check);
+  const next = createNarrationSettings(merged, { profile: state.profile });
+  return next.dereverb?.enabled ? { metrics: merged, settings: next } : { metrics, settings };
+}
+
+function startAnalysisFor(mediaPath) {
+  state.mediaPath = mediaPath;
+  state.mediaTitle = mpv.getString("media-title") || mediaPath.split("/").pop() || "";
+  state.error = "";
+}
+
 async function analyzeAndApply() {
   if (state.analyzing) return;
+  // Analyze while listening: stop listening (the button reads "Stop listening").
+  if (listen) {
+    stopListening();
+    showOsd("ClearVoice: Stopped listening");
+    pushStateToSidebar();
+    return;
+  }
 
   const mediaPath = mpv.getString("path") || "";
   if (!mediaPath) {
@@ -310,10 +351,15 @@ async function analyzeAndApply() {
     return;
   }
 
-  state.mediaPath = mediaPath;
-  state.mediaTitle = mpv.getString("media-title") || mediaPath.split("/").pop() || "";
+  const preferredFfmpegPath = preferences.get("ffmpegPath") || "";
+  if (!resolveFfmpegBinary(preferredFfmpegPath, utils, file)) {
+    startAnalysisFor(mediaPath);
+    startListening();
+    return;
+  }
+
+  startAnalysisFor(mediaPath);
   state.analyzing = true;
-  state.error = "";
   pushStateToSidebar();
   showOsd("ClearVoice: Analyzing speech…");
 
@@ -330,7 +376,7 @@ async function analyzeAndApply() {
         ...getActiveAudioSource(mediaPath),
         startSec: fromSec,
         durationSec: seconds,
-        preferredFfmpegPath: preferences.get("ffmpegPath") || "",
+        preferredFfmpegPath,
         utils,
         file,
       });
@@ -344,35 +390,16 @@ async function analyzeAndApply() {
     let metrics = await sampleAndAnalyze(startSec, sampleSec);
     let settings = createNarrationSettings(metrics, { profile: state.profile });
 
-    // Room check: the first listen leans echoey but heard too few phrase endings.
-    // Read the next stretch of the file; only its own reading can confirm the echo
-    // (pooling lets a stray sound-effect tail in the first pass outvote a dry room).
     const checkStart = startSec + sampleSec;
     if (roomCheckNeeded(metrics, settings) && (!duration || checkStart + 4 <= duration)) {
       try {
         const check = await sampleAndAnalyze(checkStart, ROOM_CHECK_SECONDS);
-        if (roomCheckConfirmsEcho(check)) {
-          const merged = mergeMetrics(metrics, check);
-          const next = createNarrationSettings(merged, { profile: state.profile });
-          if (next.dereverb?.enabled) {
-            metrics = merged;
-            settings = next;
-          }
-        }
+        ({ metrics, settings } = applyRoomCheck(metrics, settings, check));
       } catch (err) {
         console.warn("ClearVoice room check skipped:", err?.message || String(err));
       }
     }
-    state.lastMetrics = metrics;
-    state.settings = settings;
-    state.enabled = true;
-    state.error = "";
-
-    applyFilterChain();
-    saveCurrentProfile({ immediate: true });
-
-    const label = state.profile.charAt(0).toUpperCase() + state.profile.slice(1);
-    showOsd(`ClearVoice: ${label} applied`);
+    finishAnalysis(metrics, settings);
   } catch (err) {
     const msg = err?.message || String(err);
     console.error("ClearVoice analysis failed:", msg);
@@ -382,6 +409,206 @@ async function analyzeAndApply() {
     state.analyzing = false;
     pushStateToSidebar();
   }
+}
+
+// --- Listening without ffmpeg (see live-meter.js) ---
+// A measuring branch goes first in the audio filter chain, so it hears the original audio
+// even while a ClearVoice chain is running. Pause, seek and audio changes make mpv rebuild
+// the graph, which rewrites the meter file from the start; the decoder keeps what it had
+// and starts a new stretch.
+const LISTEN_POLL_MS = 500;
+const LISTEN_STALL_SECONDS = 8;
+const LISTEN_MAX_SECONDS = 60;
+let listen = null;
+
+function meterPaths() {
+  const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const rel = `@tmp/clearvoice-meter-${id}.txt`;
+  let abs = "";
+  try {
+    abs = utils.resolvePath(rel);
+  } catch {
+    abs = "";
+  }
+  if (isSafeMeterPath(abs)) return { rel, abs };
+  const fallback = `/private/tmp/clearvoice-meter-${id}.txt`;
+  return { rel: fallback, abs: fallback };
+}
+
+function startListening() {
+  const sampleSec = Number(preferences.get("sampleDurationSec")) || 12;
+  const paths = meterPaths();
+  try {
+    mpv.command("af", ["pre", buildMeterAfValue(paths.abs)]);
+  } catch (err) {
+    state.error = `ClearVoice could not listen to this audio (${err?.message || err}). Installing ffmpeg fixes this: brew install ffmpeg`;
+    pushStateToSidebar();
+    return;
+  }
+  listen = {
+    ...paths,
+    decoder: new MeterDecoder(),
+    offset: 0,
+    target: sampleSec,
+    firstTarget: sampleSec,
+    phase: "first",
+    firstMetrics: null,
+    firstSettings: null,
+    roomFromSamples: 0,
+    lastHeard: 0,
+    lastProgressAt: Date.now(),
+    timer: setInterval(pollListening, LISTEN_POLL_MS),
+  };
+  updateListeningState();
+  showOsd(isPaused() ? "ClearVoice: Press play so ClearVoice can listen" : "ClearVoice: Listening…");
+}
+
+function stopListening() {
+  if (!listen) return;
+  const { timer, rel } = listen;
+  listen = null;
+  clearInterval(timer);
+  try {
+    mpv.command("af", ["remove", METER_LABEL]);
+  } catch {
+    // Already gone (file change).
+  }
+  try {
+    if (file.exists(rel)) file.delete(rel);
+  } catch {
+    // Ignore temp cleanup errors.
+  }
+  state.listening = null;
+}
+
+function updateListeningState() {
+  if (!listen) {
+    state.listening = null;
+    return;
+  }
+  const heard = listen.decoder.seconds;
+  state.listening = {
+    heard: Math.min(heard, listen.target),
+    target: listen.target,
+    paused: isPaused(),
+    phase: listen.phase,
+  };
+}
+
+function readNewMeterText() {
+  let handle = null;
+  try {
+    if (!file.exists(listen.rel)) return "";
+    handle = file.handle(listen.rel, "read");
+    if (!handle) return "";
+    handle.seekToEnd();
+    const size = handle.offset();
+    if (size < listen.offset) {
+      // The graph restarted and rewrote the file.
+      listen.decoder.restart();
+      listen.offset = 0;
+    }
+    if (size === listen.offset) return "";
+    handle.seekTo(listen.offset);
+    const bytes = handle.readToEnd();
+    listen.offset += bytes ? bytes.length : 0;
+    return bytesToText(bytes);
+  } finally {
+    if (handle) handle.close();
+  }
+}
+
+function pollListening() {
+  if (!listen) return;
+  try {
+    const text = readNewMeterText();
+    listen.decoder.pushText(text);
+    if (listen.decoder.needsRestart) {
+      listen.decoder.restart();
+      listen.offset = 0;
+    }
+  } catch (err) {
+    console.warn(`ClearVoice meter read failed: ${err?.message || err}`);
+  }
+
+  const heard = listen.decoder.seconds;
+  if (heard > listen.lastHeard + 0.05) {
+    listen.lastHeard = heard;
+    listen.lastProgressAt = Date.now();
+  } else if (!isPaused() && (Date.now() - listen.lastProgressAt) / 1000 > LISTEN_STALL_SECONDS) {
+    stopListening();
+    state.error = "ClearVoice could not hear this audio track. Installing ffmpeg lets it read the file directly: brew install ffmpeg";
+    showOsd("ClearVoice: Analysis failed");
+    pushStateToSidebar();
+    return;
+  }
+
+  if (heard >= listen.target) finishListeningPhase();
+  updateListeningState();
+  pushStateToSidebar();
+}
+
+// Stretches heard after `fromSamples` (per channel), for the room check's own reading.
+function segmentsAfter(segments, fromSamples) {
+  const out = [];
+  let skipped = 0;
+  for (const segment of segments) {
+    if (skipped + segment.frames <= fromSamples) {
+      skipped += segment.frames;
+      continue;
+    }
+    const startFrame = Math.max(0, fromSamples - skipped);
+    out.push({ samples: segment.samples.subarray(startFrame * 2, segment.frames * 2), frames: segment.frames - startFrame });
+    skipped += segment.frames;
+  }
+  return out;
+}
+
+function finishListeningPhase() {
+  const segments = listen.decoder.snapshot();
+  if (listen.phase === "first") {
+    let metrics;
+    let settings;
+    try {
+      metrics = analyzeStereoSegments(segments, { sampleRate: METER_RATE, maxActiveSeconds: listen.firstTarget });
+      settings = createNarrationSettings(metrics, { profile: state.profile });
+    } catch (err) {
+      // Mostly music or silence so far: keep listening a while before giving up.
+      if (listen.target + 6 <= LISTEN_MAX_SECONDS) {
+        listen.target += 6;
+        listen.firstTarget += 6;
+        return;
+      }
+      stopListening();
+      state.error = err?.message || String(err);
+      showOsd("ClearVoice: Analysis failed");
+      return;
+    }
+    if (roomCheckNeeded(metrics, settings)) {
+      listen.phase = "room";
+      listen.firstMetrics = metrics;
+      listen.firstSettings = settings;
+      listen.roomFromSamples = listen.decoder.sampleCount;
+      listen.target = listen.decoder.seconds + ROOM_CHECK_SECONDS;
+      return;
+    }
+    stopListening();
+    finishAnalysis(metrics, settings);
+    return;
+  }
+
+  let { firstMetrics: metrics, firstSettings: settings } = listen;
+  try {
+    const check = analyzeStereoSegments(segmentsAfter(segments, listen.roomFromSamples), {
+      sampleRate: METER_RATE,
+      maxActiveSeconds: ROOM_CHECK_SECONDS,
+    });
+    ({ metrics, settings } = applyRoomCheck(metrics, settings, check));
+  } catch (err) {
+    console.warn("ClearVoice room check skipped:", err?.message || String(err));
+  }
+  stopListening();
+  finishAnalysis(metrics, settings);
 }
 
 function toggleEnabled(nextValue) {
@@ -499,6 +726,7 @@ function forgetSavedProfile() {
 // hook, i.e. before audio starts, so the first frames are already processed and moving
 // between episodes of one folder keeps the identical chain live without any reinit.
 function prepareForMedia(mediaPath) {
+  stopListening();
   flushProfileSave();
   state.mediaPath = mediaPath;
   state.mediaTitle = mediaPath.split("/").pop() || "";
@@ -555,6 +783,7 @@ function onFileLoaded() {
 }
 
 function onEndFile() {
+  stopListening();
   // Keep the chain installed: the next file's on_load decides whether it stays, changes or
   // goes. Removing it here would force a rebuild for every file in a saved folder.
   flushProfileSave();

@@ -948,6 +948,33 @@ function analyzePcmFloat32(interleaved, options = {}) {
 }
 
 /**
+ * Analyze several separate stretches of interleaved stereo audio, e.g. what the live meter
+ * heard between pauses and seeks. Each stretch is analyzed as contiguous audio; nothing
+ * (FFT window, room-decay tracking, loudness blocks) spans the joins.
+ * segments: [{ samples: Float32Array (L,R interleaved), frames: number }]
+ */
+function analyzeStereoSegments(segments, options = {}) {
+  const sampleRate = Number(options.sampleRate) || 48000;
+  const maxActiveSeconds = Number(options.maxActiveSeconds) || 16;
+  const analyzer = new NarrationAnalyzer(sampleRate);
+  let first = true;
+  for (const segment of segments || []) {
+    const frames = Math.min(segment.frames, Math.floor(segment.samples.length / 2));
+    if (frames <= 0) continue;
+    const left = new Float32Array(frames);
+    const right = new Float32Array(frames);
+    for (let i = 0; i < frames; i += 1) {
+      left[i] = segment.samples[i * 2];
+      right[i] = segment.samples[i * 2 + 1];
+    }
+    if (!first) analyzer.resetContiguousBuffers();
+    first = false;
+    analyzer.feedDeinterleaved(left, right, 2, maxActiveSeconds);
+  }
+  return analyzer.buildResult();
+}
+
+/**
  * Analyze raw little-endian f32le bytes (e.g. from iina.file.handle().readToEnd()).
  */
 function analyzePcmBytes(uint8Array, options = {}) {
@@ -971,4 +998,5 @@ module.exports = {
   NarrationAnalyzer,
   analyzePcmFloat32,
   analyzePcmBytes,
+  analyzeStereoSegments,
 };

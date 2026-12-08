@@ -43,7 +43,7 @@
       <option value="16">16 seconds (highest confidence)</option>
     </select>
     <p class="small secondary pref-help">
-      ClearVoice decodes this window around the current timestamp faster than real time using ffmpeg.
+      With ffmpeg installed, ClearVoice reads this window from the file instantly. Without it, ClearVoice listens to this much playback as the video plays.
     </p>
   </div>
 
@@ -73,7 +73,7 @@
     <label class="field-label" for="ffmpegPath">Custom ffmpeg Path (optional)</label>
     <input type="text" id="ffmpegPath" data-pref-key="ffmpegPath" placeholder="Auto-detect (/opt/homebrew/bin/ffmpeg)" />
     <p class="small secondary pref-help">
-      Leave blank to auto-detect ffmpeg from PATH or Homebrew.
+      Leave blank to auto-detect ffmpeg from PATH or Homebrew. ffmpeg is optional: it makes analysis instant.
     </p>
   </div>
 </body>

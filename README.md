@@ -22,7 +22,7 @@ It works best on spoken-word content: lectures, podcasts, interviews, documentar
 ## Requirements
 
 - IINA with plugin support (version 1.4 or later)
-- `ffmpeg` installed, for example with `brew install ffmpeg`. If it lives somewhere unusual, set its path in **Settings > Plugins > ClearVoice**.
+- Optional: `ffmpeg` (for example `brew install ffmpeg`) for instant analysis. Without it, ClearVoice listens to about 12 seconds of playback instead, using the FFmpeg filters built into IINA. If ffmpeg lives somewhere unusual, set its path in **Settings > Plugins > ClearVoice**.
 
 ## Install
 
@@ -71,11 +71,11 @@ Under **Settings > Plugins > ClearVoice**:
 - **Default Voice Target**: the target used for new analyses
 - **Analysis Sample Length**: how many seconds of audio to analyze (12 by default)
 - **Profile Memory Scope**: remember settings per folder or per file
-- **Custom ffmpeg Path**: only needed if `ffmpeg` is not found automatically
+- **Custom ffmpeg Path**: only needed if `ffmpeg` is installed but not found automatically
 
 ## How it works
 
-1. ClearVoice extracts a short PCM sample around the playback position with `ffmpeg`. This takes around 50 to 150 ms on local files.
+1. ClearVoice extracts a short PCM sample around the playback position with `ffmpeg`. This takes around 50 to 150 ms on local files. Without ffmpeg, it adds a measuring branch to the start of IINA's audio filters while the video plays and reads the exact samples back through filter metadata (see `src/live-meter.js`). The audio you hear is unchanged, and the branch is removed once ClearVoice has heard enough.
 2. A pure JavaScript analyzer measures a 48-band long-term speech spectrum, K-weighted loudness, fundamental frequency, 50/60 Hz hum and its 2nd/3rd harmonics, room decay time from phrase endings, stereo phase and balance, noise floor, dynamic range, and sibilance.
 3. The results are compiled into a single labeled `lavfi` audio filter (`@clearvoice`) built from FFmpeg filters such as `highpass`, `equalizer`, `afftdn`, `agate`, `adynamicequalizer`, `deesser`, `acompressor`, `aexciter` and `alimiter`.
 4. Every stage the analysis selected stays in the graph. Knobs, stage switches and A/B only move parameters between their working values and neutral values with mpv's `af-command`, so the graph is never rebuilt while you listen.
@@ -102,7 +102,8 @@ Restart IINA after linking, then enable ClearVoice in **Settings > Plugins**.
 | `src/analyzer.js` | Speech analysis |
 | `src/narration-settings.js` | Turns measurements and controls into stage settings |
 | `src/lavfi-compiler.js` | Builds the filter graph and the in-place update commands |
-| `src/ffmpeg-sampler.js` | Extracts the audio sample |
+| `src/ffmpeg-sampler.js` | Extracts the audio sample with ffmpeg |
+| `src/live-meter.js` | Listens during playback when ffmpeg is not installed |
 | `src/profile-store.js` | Saved per-folder and per-file profiles |
 | `ui/` | Sidebar and preferences pages |
 | `tests/` | Node test suite |
