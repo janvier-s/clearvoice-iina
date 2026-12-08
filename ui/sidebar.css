@@ -403,7 +403,7 @@ html, body {
 /* Stage chips have three states:
    on        filled accent, solid lit LED
    off       neutral surface, hollow LED (accent ring when ClearVoice suggests it)
-   not needed (.na, disabled) dashed outline, no fill, dash instead of LED */
+   not needed (.na, disabled) faded, no fill, dash instead of LED */
 .stage-chip {
   display: flex;
   align-items: center;
@@ -454,8 +454,8 @@ html, body {
 .stage-chip.na,
 .stage-chip:disabled {
   background: transparent;
-  border-style: dashed;
   color: var(--text-tertiary);
+  opacity: 0.55;
   cursor: not-allowed;
 }
 

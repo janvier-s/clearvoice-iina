@@ -67,7 +67,7 @@ ClearVoice finds ffmpeg automatically in `/opt/homebrew/bin`, `/usr/local/bin`, 
 | Tone | Tilts the voice darker or brighter |
 | Dry / Wet | Blends processed and original audio (85% by default) |
 | Output Trim | Final level adjustment |
-| Stages | Switch individual stages on or off. Stages the analysis did not need are shown dashed and cannot be enabled. |
+| Stages | Switch individual stages on or off. Stages the analysis did not need are faded and cannot be enabled. |
 | Denoise strength | Light, Medium or Strong, shown while Denoise is on |
 | Loudness leveling | Keeps playback volume steady at -14 LUFS |
 

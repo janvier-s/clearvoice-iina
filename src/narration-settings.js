@@ -1011,7 +1011,7 @@ function scaleSettings(settings, controls = {}) {
   };
 
   const baseExciter = settings.exciter || { enabled: false, mix: 0 };
-  const toneExciterBonus = (exciterOn && toneDb > 0) ? (toneDb / 6) * 0.08 : 0;
+  const toneExciterBonus = (exciterOn && baseExciter.enabled && toneDb > 0) ? (toneDb / 6) * 0.08 : 0;
   const scaledExciterMix = round(clamp(
     (exciterOn && baseExciter.enabled ? baseExciter.mix * eqAmount : 0) + toneExciterBonus,
     0,

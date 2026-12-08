@@ -472,3 +472,10 @@ test("room check runs only when a short listen leans echoey, and needs its own r
   const dry = analyzeRoom(0, 8);
   assert.equal(roomCheckNeeded(dry, createNarrationSettings(dry, { profile: "broadcast" })), false);
 });
+
+test("turning Tone up does not run the exciter when the analysis did not need it", async () => {
+  const { scaleSettings } = await import("../src/narration-settings.js");
+  const scaled = scaleSettings({ exciter: { enabled: false, mix: 0 } }, { toneDb: 6, exciter: true });
+  assert.equal(scaled.exciter.enabled, false);
+  assert.equal(scaled.exciter.mix, 0);
+});
